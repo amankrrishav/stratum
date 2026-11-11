@@ -20,9 +20,11 @@ from alpaca.trading.requests import GetAssetsRequest
 
 from backend.cache import CacheStore
 from backend.config import (
+    AVG_PRICE_CONDITIONS_BY_TAPE,
     BASE_EXCLUDED_CONDITIONS,
     DEFAULT_TICKERS,
     ISO_CONDITION_CODE,
+    LATE_REPORT_CONDITIONS_BY_TAPE,
     OFF_EXCHANGE_CODE,
     Settings,
     VERIFIED_EXCHANGES,
@@ -198,7 +200,7 @@ class AlpacaFetcher:
         if not self.is_configured:
             return result
 
-        keywords = ("odd lot", "extended", "derivatively", "official close", "official open", "average price", "contingent")
+        keywords = ("odd lot", "extended", "derivatively", "official close", "official open", "contingent")
         for tape in ("A", "B", "C"):
             meta_key = f"conditions_trade_{tape}"
             mapping = self.cache.get_meta(meta_key)
@@ -464,10 +466,14 @@ class AlpacaFetcher:
         if not prints or not self.is_configured:
             return 0
 
-        # Check which prints haven't been probed yet and don't already have a fresh quote cached
+        # Check which prints haven't been probed yet and need NBBO matching (skip late/avg-price prints)
         lookback_check_ns = 5_000_000_000
         missing: list[RawTrade] = []
         for t in prints:
+            tape_key = t.tape if t.tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
+            skip_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key] | AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
+            if any(c in skip_codes for c in t.conditions):
+                continue
             if (symbol, t.ts_ns) in self._probed_prints:
                 continue
             q = self.cache.get_latest_quote_before(symbol, t.ts_ns, lookback_check_ns)
@@ -499,17 +505,29 @@ class AlpacaFetcher:
             if api_calls >= max_api_calls:
                 break
             q_start_ns = win_start_ns - 2_000_000_000
-            params = {
-                "symbols": symbol,
-                "start": ns_to_rfc3339(q_start_ns),
-                "end": ns_to_rfc3339(win_end_ns),
-                "limit": 10_000,
-                "sort": "asc",
-                "feed": self.rest_feed,
-            }
-            resp = self._api_get("/stocks/quotes", params)
-            api_calls += 1
-            raw_quotes = (resp.get("quotes") or {}).get(symbol) or []
+            raw_quotes: list[dict] = []
+            q_token: Optional[str] = None
+            cluster_pages = 0
+
+            while api_calls < max_api_calls and cluster_pages < 4:
+                params = {
+                    "symbols": symbol,
+                    "start": ns_to_rfc3339(q_start_ns),
+                    "end": ns_to_rfc3339(win_end_ns),
+                    "limit": 10_000,
+                    "sort": "asc",
+                    "feed": self.rest_feed,
+                }
+                if q_token:
+                    params["page_token"] = q_token
+                resp = self._api_get("/stocks/quotes", params)
+                api_calls += 1
+                cluster_pages += 1
+                page_quotes = (resp.get("quotes") or {}).get(symbol) or []
+                raw_quotes.extend(page_quotes)
+                q_token = resp.get("next_page_token")
+                if not q_token:
+                    break
 
             if not raw_quotes and api_calls < max_api_calls:
                 # Fallback: grab most recent quote up to 5 minutes prior (marks STALE accurately)

@@ -9,6 +9,8 @@ from backend.classifier import (
     classify_print,
     classify_prints,
     compute_bvc_series,
+    estimate_adaptive_stale_ms,
+    is_retail_subpenny,
     norm_cdf,
 )
 from backend.models import RawQuote, RawTrade
@@ -21,6 +23,7 @@ def _trade(
     prev_price: float | None = None,
     next_price: float | None = None,
     conditions: tuple[str, ...] = ("@",),
+    tape: str = "C",
 ) -> RawTrade:
     return RawTrade(
         ts_ns=ts_ms * 1_000_000,
@@ -28,7 +31,7 @@ def _trade(
         size=size,
         exchange="D",
         conditions=conditions,
-        tape="C",
+        tape=tape,
         prev_price=prev_price,
         next_price=next_price,
     )
@@ -161,3 +164,49 @@ def test_bvc_series_monotonic_behavior():
     bvc = compute_bvc_series(closes, opens, window=20)
     assert bvc[0] is None
     assert bvc[-1] is not None and bvc[-1] > 0.7
+
+
+def test_late_report_and_tape_specific_avg_price_guard():
+    q = _quote(1000, 100.00, 100.10)
+    # Sold Last (L) and Out of Sequence (Z) -> never match to reporting-time NBBO
+    for code in ("L", "Z", "P"):
+        res = classify_print(_trade(1050, 100.10, conditions=(code,), tape="C"), q)
+        assert res.late_report is True
+        assert res.final_side == "UNKNOWN"
+        assert res.reason == "LATE_REPORT"
+
+    # Tape A 'B' = Average Price Trade -> UNKNOWN; Tape C 'B' = Bunched Trade -> normal BUY
+    res_a = classify_print(_trade(1050, 100.10, conditions=("B",), tape="A"), q)
+    assert res_a.late_report is True and res_a.reason == "AVG_PRICE"
+    res_c = classify_print(_trade(1050, 100.10, conditions=("B",), tape="C"), q)
+    assert res_c.late_report is False and res_c.final_side == "BUY"
+
+
+def test_adaptive_stale_ms_scales_to_quote_cadence():
+    fast_quotes = [_quote(1000 + i * 10, 100.0, 100.1) for i in range(20)]
+    assert estimate_adaptive_stale_ms(fast_quotes, min_stale_ms=500.0) == 500.0
+
+    slow_quotes = [_quote(1000 + i * 800, 100.0, 100.1) for i in range(20)]
+    assert estimate_adaptive_stale_ms(slow_quotes, min_stale_ms=500.0) == 2000.0
+
+
+def test_subpenny_retail_detection_and_bucket_exclusion():
+    assert is_retail_subpenny(54.32) is False
+    assert is_retail_subpenny(54.325) is False
+    assert is_retail_subpenny(54.3217) is True
+    assert is_retail_subpenny(0.4523) is False  # sub-dollar legal ticks
+
+    quotes = [_quote(1000, 54.30, 54.34)]
+    prints = [
+        _trade(1100, 54.30, size=10_000),    # institutional SELL
+        _trade(1200, 54.3383, size=30_000),  # sub-penny retail fill near ask
+    ]
+    classified, _ = classify_prints(prints, quotes, stale_ms=5000.0, exclude_retail_subpenny=True)
+    assert classified[0].retail_subpenny is False
+    assert classified[1].retail_subpenny is True
+
+    agg = aggregate_bucket_classification(classified, exclude_retail_subpenny=True)
+    assert agg["retail_count"] == 1
+    assert agg["side"] == "SELL"
+    assert agg["sell_pct"] == 100.0
+

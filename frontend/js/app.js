@@ -170,7 +170,14 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
 
     emptyMsg.classList.toggle('visible', state.candles.length === 0);
     const meanBaseline = charts.setData(state.candles, state.resolution, state.selectedTime);
-    baselineHintEl.textContent = meanBaseline != null ? `AVG OEX: ${meanBaseline.toFixed(1)}%` : 'AVG OEX: —';
+    const effNot = data.effective_min_notional != null
+      ? (data.effective_min_notional >= 1e6 ? `$${(data.effective_min_notional / 1e6).toFixed(2)}M` : `$${Math.round(data.effective_min_notional / 1e3)}K`)
+      : '$200K';
+    const effStale = data.effective_stale_ms != null ? `${Math.round(data.effective_stale_ms)}ms` : '500ms';
+    const baseTag = (data.baseline_mode || 'rolling_20').toUpperCase();
+    baselineHintEl.textContent = meanBaseline != null
+      ? `AVG OEX: ${meanBaseline.toFixed(1)}% · BLK ≥${effNot} · STALE ${effStale} · ${baseTag}`
+      : `BLK ≥${effNot} · STALE ${effStale} · ${baseTag}`;
 
     const modeLabel = data.mode === 'demo_sample' ? 'DEMO SAMPLE' : data.feed.toUpperCase();
     const flaggedCount = state.candles.filter((c) => c.flagged).length;

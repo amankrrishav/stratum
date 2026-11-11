@@ -49,6 +49,8 @@ class ClassifiedPrint:
     stale: bool
     iso: bool
     reason: str
+    late_report: bool = False
+    retail_subpenny: bool = False
     cluster_id: Optional[int] = None
 
 
@@ -96,6 +98,8 @@ class ClassifiedPrintOut(BaseModel):
     quote_age_ms: Optional[float] = None
     stale: bool = False
     iso: bool = False
+    late_report: bool = False
+    retail_subpenny: bool = False
     reason: str = ""
     cluster_id: Optional[int] = None
 
@@ -120,6 +124,9 @@ class BucketDetailOut(BaseModel):
     sell_pct: float = 0.0
     unk_pct: float = 0.0
     stale_count: int = 0
+    late_count: int = 0
+    retail_count: int = 0
+    effective_stale_ms: float = 500.0
     bvc_buy_fraction: Optional[float] = None
     confidence: Optional[str] = None
     bvc_agrees: Optional[bool] = None
@@ -145,6 +152,10 @@ class CandlesResponseOut(BaseModel):
     tick_days_cached: list[str]
     candles: list[CandleBucketOut]
     api_calls_remaining_rpm: int
+    effective_min_notional: float = 200_000.0
+    adv_dollars_20d: float = 0.0
+    effective_stale_ms: float = 500.0
+    baseline_mode: str = "rolling_20"
     warning: Optional[str] = None
 
 
@@ -179,3 +190,4 @@ class FetchResponseOut(BaseModel):
     api_calls_used: int
     mode: str
     message: str
+

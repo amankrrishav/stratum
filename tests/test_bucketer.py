@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from backend.bucketer import build_candles, is_auction_window
+from backend.bucketer import (
+    build_candles,
+    build_candles_with_meta,
+    is_auction_window,
+    resolve_effective_notional,
+)
 from backend.cache import CacheStore
 from backend.models import RawQuote, RawTrade
 
@@ -124,3 +129,52 @@ def test_recent_z_score_flags_and_classifies(tmp_path: Path):
     assert candles[-1].z_score is not None and candles[-1].z_score > 2.0
     assert candles[-1].side == "BUY"
     assert candles[-1].buy_pct == 100.0
+
+
+def test_adv_scaled_notional_and_tod_baseline(tmp_path: Path):
+    assert resolve_effective_notional(200_000.0, 25_000_000.0, auto_adv=True) == 200_000.0
+    assert resolve_effective_notional(200_000.0, 35_000_000_000.0, auto_adv=True) == 2_000_000.0
+
+    cache = CacheStore(tmp_path / "tod.db")
+    base_day = datetime.now(tz=NY_TZ).replace(hour=11, minute=30, second=0, microsecond=0)
+
+    # Seed 4 days of minute buckets around 11:30 ET: 3 prior days ~40% OEX, today spikes to 80% OEX
+    rows = []
+    for d_back in (3, 2, 1, 0):
+        day_dt = base_day - timedelta(days=d_back)
+        for off in (-2, -1, 0, 1, 2):
+            ts_min = int((day_dt + timedelta(minutes=off)).timestamp())
+            is_today_spike = d_back == 0 and off == 0
+            oex_vol = 80_000.0 if is_today_spike else (39_000.0 + ((off + 2) % 3) * 1_000.0)
+            rows.append(
+                {
+                    "ts_min": ts_min,
+                    "open": 50.0,
+                    "high": 50.5,
+                    "low": 49.8,
+                    "close": 50.2,
+                    "total_vol": 100_000.0,
+                    "oex_vol": oex_vol,
+                    "oex_count": 5,
+                    "total_count": 50,
+                    "vwap_num": 50.0 * 100_000.0,
+                }
+            )
+    cache.upsert_minute_buckets("AAOI", rows)
+
+    spike_ns = int(base_day.timestamp()) * 1_000_000_000 + 10_000_000_000
+    cache.insert_oex_prints(
+        "AAOI",
+        [RawTrade(ts_ns=spike_ns, price=50.20, size=10_000, exchange="D", conditions=("@",), tape="C")],
+    )
+    cache.upsert_quotes(
+        "AAOI",
+        [RawQuote(ts_ns=spike_ns - 50_000_000, bid=50.10, ask=50.20, bid_sz=500, ask_sz=500)],
+    )
+
+    candles, meta = build_candles_with_meta(cache, "AAOI", resolution="1m", lookback_days=10)
+    assert meta["baseline_mode"].startswith("tod_")
+    today_bar = [c for c in candles if c.time == int(base_day.timestamp())][0]
+    assert today_bar.flagged is True
+    assert today_bar.side == "BUY"
+

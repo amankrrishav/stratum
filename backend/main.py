@@ -13,11 +13,18 @@ from fastapi.staticfiles import StaticFiles
 from backend.bucketer import (
     VALID_RESOLUTIONS,
     bucket_end_seconds,
-    build_candles,
+    build_candles_with_meta,
+    compute_adv_dollars_20d,
     is_auction_window,
+    resolve_effective_notional,
 )
 from backend.cache import CacheStore
-from backend.classifier import aggregate_bucket_classification, classify_prints
+from backend.classifier import (
+    aggregate_bucket_classification,
+    classify_prints,
+    estimate_adaptive_stale_ms,
+    is_retail_subpenny,
+)
 from backend.config import DEFAULT_TICKERS, OFF_EXCHANGE_CODE, Settings, settings
 from backend.demo_data import generate_demo_bucket_detail, generate_demo_candles
 from backend.fetcher import AlpacaFetcher, ns_to_iso
@@ -57,6 +64,11 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         flagged = [c for c in candles if c.flagged and c.large_prints > 0]
         if not flagged:
             return 0
+        eff_notional = resolve_effective_notional(
+            active_cfg.default_min_notional,
+            compute_adv_dollars_20d(cache, symbol),
+            auto_adv=active_cfg.default_auto_adv,
+        )
         calls = 0
         # Cap initial enrichment budget so UI remains fast
         for bucket in flagged[:8]:
@@ -67,7 +79,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 b_start_ns,
                 b_end_ns,
                 min_size=active_cfg.default_min_size,
-                min_notional=active_cfg.default_min_notional,
+                min_notional=eff_notional,
                 size_mode=active_cfg.default_size_mode,
             )
             calls += fetcher.ensure_quotes_for_prints(symbol, prints[:60], max_api_calls=15)
@@ -75,7 +87,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
     def _on_bg_complete(sym: str) -> None:
         for res in ("1m", "1h"):
-            c_list = build_candles(
+            c_list, _ = build_candles_with_meta(
                 cache=cache,
                 symbol=sym,
                 resolution=res,
@@ -86,6 +98,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 min_notional=active_cfg.default_min_notional,
                 size_mode=active_cfg.default_size_mode,
                 stale_ms=active_cfg.default_stale_ms,
+                auto_stale=active_cfg.default_auto_stale,
+                auto_adv=active_cfg.default_auto_adv,
+                exclude_retail_subpenny=active_cfg.default_exclude_retail_subpenny,
                 suppress_auction=active_cfg.default_suppress_auction,
                 cluster_window_sec=active_cfg.default_cluster_window_sec,
             )
@@ -114,6 +129,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 "size_mode": active_cfg.default_size_mode,
                 "lookback_days": active_cfg.default_lookback_days,
                 "stale_ms": active_cfg.default_stale_ms,
+                "auto_stale": active_cfg.default_auto_stale,
+                "auto_adv": active_cfg.default_auto_adv,
+                "exclude_retail_subpenny": active_cfg.default_exclude_retail_subpenny,
                 "suppress_auction": active_cfg.default_suppress_auction,
             },
         }
@@ -145,6 +163,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
         size_mode: Literal["or", "and"] = "or",
         stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        auto_stale: bool = True,
+        auto_adv: bool = True,
+        exclude_retail_subpenny: bool = True,
         suppress_auction: bool = True,
         auto_fetch: bool = True,
     ) -> CandlesResponseOut:
@@ -193,7 +214,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 warning="Alpaca keys missing in .env — displaying deterministic offline sample data.",
             )
 
-        candles = build_candles(
+        candles, meta = build_candles_with_meta(
             cache=cache,
             symbol=sym,
             resolution=resolution,
@@ -204,6 +225,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             min_notional=min_notional,
             size_mode=size_mode,
             stale_ms=stale_ms,
+            auto_stale=auto_stale,
+            auto_adv=auto_adv,
+            exclude_retail_subpenny=exclude_retail_subpenny,
             suppress_auction=suppress_auction,
             cluster_window_sec=active_cfg.default_cluster_window_sec,
         )
@@ -212,7 +236,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         if fetcher.is_configured and any(c.flagged and c.side == "UNKNOWN" for c in candles):
             used = _enrich_flagged_buckets(sym, resolution, candles)
             if used > 0:
-                candles = build_candles(
+                candles, meta = build_candles_with_meta(
                     cache=cache,
                     symbol=sym,
                     resolution=resolution,
@@ -223,6 +247,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                     min_notional=min_notional,
                     size_mode=size_mode,
                     stale_ms=stale_ms,
+                    auto_stale=auto_stale,
+                    auto_adv=auto_adv,
+                    exclude_retail_subpenny=exclude_retail_subpenny,
                     suppress_auction=suppress_auction,
                     cluster_window_sec=active_cfg.default_cluster_window_sec,
                 )
@@ -236,6 +263,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             tick_days_cached=cached_dates,
             candles=candles,
             api_calls_remaining_rpm=fetcher.limiter.remaining_rpm(),
+            effective_min_notional=meta["effective_min_notional"],
+            adv_dollars_20d=meta["adv_dollars_20d"],
+            effective_stale_ms=meta["effective_stale_ms"],
+            baseline_mode=meta["baseline_mode"],
             warning=warning,
         )
 
@@ -249,6 +280,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
         size_mode: Literal["or", "and"] = "or",
         stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        auto_stale: bool = True,
+        auto_adv: bool = True,
+        exclude_retail_subpenny: bool = True,
         suppress_auction: bool = True,
     ) -> dict:
         resp = get_candles(
@@ -260,6 +294,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             min_notional=min_notional,
             size_mode=size_mode,
             stale_ms=stale_ms,
+            auto_stale=auto_stale,
+            auto_adv=auto_adv,
+            exclude_retail_subpenny=exclude_retail_subpenny,
             suppress_auction=suppress_auction,
             auto_fetch=False,
         )
@@ -279,6 +316,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
         size_mode: Literal["or", "and"] = "or",
         stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        auto_stale: bool = True,
+        auto_adv: bool = True,
+        exclude_retail_subpenny: bool = True,
         bvc_buy_fraction: Optional[float] = Query(default=None),
         z_score: Optional[float] = Query(default=None),
         baseline_oex_pct: Optional[float] = Query(default=None),
@@ -305,6 +345,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 volume=total_volume or 1_200_000.0,
             )
 
+        effective_notional = resolve_effective_notional(
+            min_notional, compute_adv_dollars_20d(cache, sym), auto_adv=auto_adv
+        )
+
         end_sec = bucket_end_seconds(bucket_time, resolution)
         start_ns = bucket_time * 1_000_000_000
         end_ns = end_sec * 1_000_000_000
@@ -314,7 +358,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             start_ns,
             end_ns,
             min_size=min_size,
-            min_notional=min_notional,
+            min_notional=effective_notional,
             size_mode=size_mode,
         )
 
@@ -324,13 +368,23 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             api_calls_used = fetcher.ensure_quotes_for_prints(sym, prints[:250], max_api_calls=35)
 
         quotes = cache.get_quotes_range(sym, start_ns - 300_000_000_000, end_ns)
+        effective_stale_ms = stale_ms
+        if auto_stale:
+            day_quotes = cache.get_quotes_range(sym, start_ns - 86400 * 1_000_000_000, end_ns)
+            effective_stale_ms = estimate_adaptive_stale_ms(day_quotes or quotes, min_stale_ms=stale_ms)
+
         classified, clusters = classify_prints(
             prints,
             quotes,
-            stale_ms=stale_ms,
+            stale_ms=effective_stale_ms,
             cluster_window_sec=active_cfg.default_cluster_window_sec,
+            exclude_retail_subpenny=exclude_retail_subpenny,
         )
-        agg = aggregate_bucket_classification(classified, bvc_buy_fraction=bvc_buy_fraction)
+        agg = aggregate_bucket_classification(
+            classified,
+            bvc_buy_fraction=bvc_buy_fraction,
+            exclude_retail_subpenny=exclude_retail_subpenny,
+        )
 
         # Compute bucket volume metrics directly from minute_buckets if caller didn't supply
         if total_volume <= 0:
@@ -342,6 +396,11 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
         # Cap serialized rows at 500 largest/latest for crisp frontend rendering
         display_prints = sorted(classified, key=lambda p: p.ts_ns, reverse=True)[:500]
+        inst_prints = (
+            [p for p in classified if not p.retail_subpenny]
+            if exclude_retail_subpenny
+            else classified
+        )
 
         return BucketDetailOut(
             symbol=sym,
@@ -353,6 +412,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             sell_pct=agg["sell_pct"],
             unk_pct=agg["unk_pct"],
             stale_count=agg["stale_count"],
+            late_count=agg["late_count"],
+            retail_count=agg["retail_count"],
+            effective_stale_ms=effective_stale_ms,
             bvc_buy_fraction=bvc_buy_fraction,
             confidence=agg["confidence"],
             bvc_agrees=agg["bvc_agrees"],
@@ -361,8 +423,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             oex_pct=oex_pct,
             baseline_oex_pct=baseline_oex_pct,
             z_score=z_score,
-            large_prints=len(classified),
-            total_notional=round(sum(p.price * p.size for p in classified), 2),
+            large_prints=len(inst_prints),
+            total_notional=round(sum(p.price * p.size for p in inst_prints), 2),
             auction_window=is_auction_window(bucket_time, resolution),
             programs=[
                 ClusterProgramOut(
@@ -395,6 +457,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                     quote_age_ms=p.quote_age_ms,
                     stale=p.stale,
                     iso=p.iso,
+                    late_report=p.late_report,
+                    retail_subpenny=p.retail_subpenny,
                     reason=p.reason,
                     cluster_id=p.cluster_id,
                 )

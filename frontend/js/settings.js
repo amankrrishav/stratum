@@ -7,6 +7,9 @@ export const DEFAULT_SETTINGS = {
   size_mode: 'or',
   lookback_days: 30,
   stale_ms: 500,
+  auto_stale: true,
+  auto_adv: true,
+  exclude_retail_subpenny: true,
   suppress_auction: true,
 };
 
@@ -20,6 +23,9 @@ export class SettingsPanel {
     this.sizeModeSelect = document.getElementById('size-mode-select');
     this.daysSlider = document.getElementById('days-slider');
     this.staleSlider = document.getElementById('stale-slider');
+    this.autoStaleToggle = document.getElementById('auto-stale-toggle');
+    this.autoAdvToggle = document.getElementById('auto-adv-toggle');
+    this.retailFilterToggle = document.getElementById('retail-filter-toggle');
     this.auctionToggle = document.getElementById('auction-toggle');
 
     this.state = { ...DEFAULT_SETTINGS };
@@ -53,6 +59,9 @@ export class SettingsPanel {
         size_mode: this.sizeModeSelect.value,
         lookback_days: LOOKBACK_STEPS[Number(this.daysSlider.value)],
         stale_ms: Number(this.staleSlider.value),
+        auto_stale: this.autoStaleToggle.checked,
+        auto_adv: this.autoAdvToggle.checked,
+        exclude_retail_subpenny: this.retailFilterToggle.checked,
         suppress_auction: this.auctionToggle.checked,
       };
       this.close();
@@ -79,6 +88,9 @@ export class SettingsPanel {
     const idx = Math.max(0, LOOKBACK_STEPS.indexOf(this.state.lookback_days));
     this.daysSlider.value = String(idx);
     this.staleSlider.value = String(this.state.stale_ms);
+    this.autoStaleToggle.checked = this.state.auto_stale;
+    this.autoAdvToggle.checked = this.state.auto_adv;
+    this.retailFilterToggle.checked = this.state.exclude_retail_subpenny;
     this.auctionToggle.checked = this.state.suppress_auction;
 
     document.getElementById('z-val').textContent = `${this.state.z_threshold.toFixed(1)}σ`;
@@ -100,3 +112,4 @@ export class SettingsPanel {
     this.btn.classList.remove('active');
   }
 }
+

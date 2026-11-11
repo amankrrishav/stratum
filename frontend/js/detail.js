@@ -100,7 +100,8 @@ export class DetailPane {
     const bvcStr = detail.bvc_buy_fraction != null
       ? `${Math.round(detail.bvc_buy_fraction * 100)}% buy (${detail.bvc_agrees === true ? 'agrees' : detail.bvc_agrees === false ? 'diverges' : 'n/a'})`
       : 'n/a';
-    this.bvcLineEl.innerHTML = `BVC: <strong>${bvcStr}</strong> · Stale &gt;cutoff: <strong>${detail.stale_count}</strong>`;
+    const effStale = detail.effective_stale_ms ? Math.round(detail.effective_stale_ms) : 500;
+    this.bvcLineEl.innerHTML = `BVC: <strong>${bvcStr}</strong> · Stale &gt;${effStale}ms: <strong>${detail.stale_count}</strong> · Late: <strong>${detail.late_count ?? 0}</strong> · Retail: <strong>${detail.retail_count ?? 0}</strong>`;
 
     this.oexVolEl.textContent = `${fmtVol(detail.oex_volume)} sh`;
     this.oexPctEl.textContent = `${detail.oex_pct.toFixed(1)}%`;
@@ -126,6 +127,8 @@ export class DetailPane {
       const emoTxt = t.emo_side === 'UNKNOWN' ? 'UNK' : t.emo_side;
       const lrTxt = t.lr_side === 'UNKNOWN' ? 'UNK' : t.lr_side;
       const tags = [];
+      if (t.late_report) tags.push('<span class="tag stale">LATE</span>');
+      if (t.retail_subpenny) tags.push('<span class="tag">RETAIL</span>');
       if (t.iso) tags.push('<span class="tag iso">ISO</span>');
       if (t.stale) tags.push('<span class="tag stale">STALE</span>');
       if (t.cluster_id != null) tags.push(`<span class="tag">P${t.cluster_id}</span>`);
@@ -150,3 +153,4 @@ export class DetailPane {
     this.el.classList.remove('open');
   }
 }
+

@@ -39,8 +39,28 @@ VERIFIED_EXCHANGES: dict[str, str] = {
 
 # Verified CTA/UTP SIP condition codes excluded from regular-session price discovery:
 # I = Odd Lot, T = Extended Hours (Form T), U = Extended Hours Out of Sequence,
-# 4 = Derivatively Priced, M = Market Center Official Close, Q = Market Center Official Open.
-BASE_EXCLUDED_CONDITIONS: frozenset[str] = frozenset({"I", "T", "U", "4", "M", "Q"})
+# 4 = Derivatively Priced, M = Market Center Official Close, Q = Market Center Official Open,
+# 9 = Corrected Consolidated Close.
+BASE_EXCLUDED_CONDITIONS: frozenset[str] = frozenset({"I", "T", "U", "4", "M", "Q", "9"})
+
+# Verified against live /v2/stocks/meta/conditions/trade?tape={A,B,C}:
+# Late / out-of-sequence / prior-reference prints still count toward off-exchange volume,
+# but must NOT be matched against reporting-time NBBO quotes for side classification.
+LATE_REPORT_CONDITIONS_BY_TAPE: dict[str, frozenset[str]] = {
+    "A": frozenset({"L", "Z", "P"}),
+    "B": frozenset({"L", "Z", "P"}),
+    "C": frozenset({"L", "Z", "P", "G"}),
+    "": frozenset({"L", "Z", "P", "G"}),
+}
+
+# Average-price / VWAP prints (B on Tapes A/B, W on Tape C) also count toward OEX volume
+# without NBBO-side attribution.
+AVG_PRICE_CONDITIONS_BY_TAPE: dict[str, frozenset[str]] = {
+    "A": frozenset({"B"}),
+    "B": frozenset({"B"}),
+    "C": frozenset({"W"}),
+    "": frozenset({"W"}),
+}
 
 # Condition F (Intermarket Sweep Order) indicates an aggressive taker sweep (Tier 2B).
 ISO_CONDITION_CODE = "F"
@@ -92,6 +112,9 @@ class Settings:
     default_size_mode: str = "or"  # "or" = FINRA block standard (shares >= min OR notional >= min)
     default_lookback_days: int = 30
     default_stale_ms: float = 500.0
+    default_auto_stale: bool = True
+    default_auto_adv: bool = True
+    default_exclude_retail_subpenny: bool = True
     default_cluster_window_sec: float = 90.0
     default_suppress_auction: bool = True
 

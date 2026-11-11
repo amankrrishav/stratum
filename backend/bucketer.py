@@ -14,6 +14,8 @@ from backend.classifier import (
     aggregate_bucket_classification,
     classify_prints,
     compute_bvc_series,
+    estimate_adaptive_stale_ms,
+    is_retail_subpenny,
 )
 from backend.config import Settings
 from backend.models import CandleBucketOut, RawQuote, RawTrade
@@ -213,7 +215,52 @@ def _merge_intraday_bars_and_ticks(
     return [base_map[k] for k in sorted(base_map)]
 
 
-def build_candles(
+def compute_adv_dollars_20d(cache: CacheStore, symbol: str) -> float:
+    """Compute trailing 20-day Average Daily Dollar Volume from cached daily bars."""
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+    bars = cache.get_daily_bars(symbol, now_sec - 45 * 86400, now_sec + 86400)
+    if len(bars) < 3:
+        return 0.0
+    tail = bars[-20:]
+    return sum(float(b["close"]) * float(b["volume"]) for b in tail) / len(tail)
+
+
+def resolve_effective_notional(
+    min_notional: float,
+    adv_dollars_20d: float,
+    auto_adv: bool = True,
+) -> float:
+    """Scale block notional threshold to 0.01% of 20d ADV (capped at $2M, floored at user min)."""
+    if not auto_adv or adv_dollars_20d <= 0.0:
+        return float(min_notional)
+    scaled = min(2_000_000.0, adv_dollars_20d * 0.0001)
+    return round(max(float(min_notional), scaled), 2)
+
+
+def _z_stats(values: list[float]) -> tuple[float, float]:
+    mean = sum(values) / len(values)
+    var = sum((x - mean) ** 2 for x in values) / max(1, len(values) - 1)
+    return mean, max(math.sqrt(var), 1.0)
+
+
+def _tod_prior_samples(
+    history_records: list[tuple],
+    cur_date,
+    cur_mins: int,
+    resolution: str,
+) -> tuple[list[float], list[float]]:
+    """Gather prior-day same-time-of-day OEX% and OEX-volume samples."""
+    tol = 5 if resolution == "1m" else 30
+    pcts: list[float] = []
+    vols: list[float] = []
+    for rec_date, rec_mins, rec_pct, rec_vol in history_records:
+        if rec_date < cur_date and abs(rec_mins - cur_mins) <= tol:
+            pcts.append(rec_pct)
+            vols.append(rec_vol)
+    return pcts, vols
+
+
+def build_candles_with_meta(
     cache: CacheStore,
     symbol: str,
     resolution: str,
@@ -224,16 +271,21 @@ def build_candles(
     min_notional: float = 200_000.0,
     size_mode: str = "or",
     stale_ms: float = 500.0,
+    auto_stale: bool = True,
+    auto_adv: bool = True,
+    exclude_retail_subpenny: bool = True,
     suppress_auction: bool = True,
     cluster_window_sec: float = 90.0,
-) -> list[CandleBucketOut]:
-    """Assemble candles, compute rolling OEX z-score flags, BVC, and cached print classifications."""
+) -> tuple[list[CandleBucketOut], dict]:
+    """Assemble candles with adaptive ADV, adaptive staleness, retail filter, and TOD baseline."""
     symbol = symbol.upper().strip()
     now_sec = int(datetime.now(timezone.utc).timestamp())
 
+    adv_dollars = compute_adv_dollars_20d(cache, symbol)
+    effective_notional = resolve_effective_notional(min_notional, adv_dollars, auto_adv=auto_adv)
+
     if resolution == "1m":
-        # Last 5 calendar days of 1m bars so chart stays snappy
-        start_sec = now_sec - max(5, min(lookback_days, 10)) * 86400
+        start_sec = now_sec - max(5, min(lookback_days, 15)) * 86400
         m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
         i_rows = cache.get_intraday_bars(symbol, start_sec, now_sec + 86400)
         raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, "1m")
@@ -257,10 +309,15 @@ def build_candles(
         if resolution == "1d" and len(raw_buckets) > lookback_days:
             raw_buckets = raw_buckets[-lookback_days:]
 
+    meta = {
+        "effective_min_notional": effective_notional,
+        "adv_dollars_20d": round(adv_dollars, 2),
+        "effective_stale_ms": stale_ms,
+        "baseline_mode": "rolling_20",
+    }
     if not raw_buckets:
-        return []
+        return [], meta
 
-    # Load qualifying institutional OEX prints covering the full returned range
     range_start_ns = raw_buckets[0]["time"] * 1_000_000_000
     range_end_ns = bucket_end_seconds(raw_buckets[-1]["time"], resolution) * 1_000_000_000
     all_prints = cache.get_oex_prints(
@@ -268,7 +325,7 @@ def build_candles(
         range_start_ns,
         range_end_ns,
         min_size=min_size,
-        min_notional=min_notional,
+        min_notional=effective_notional,
         size_mode=size_mode,
     )
 
@@ -277,14 +334,19 @@ def build_candles(
         b_key = _bucket_key(p.ts_ns // 1_000_000_000, resolution)
         prints_by_bucket[b_key].append(p)
 
-    # Pre-fetch all cached quotes across the tick range in a single indexed query
     all_quotes = sorted(
         cache.get_quotes_range(symbol, range_start_ns - 60_000_000_000, range_end_ns),
         key=lambda q: q.ts_ns,
     )
     all_quote_ts = [q.ts_ns for q in all_quotes]
 
-    # Compute OEX% and BVC series
+    effective_stale_ms = (
+        estimate_adaptive_stale_ms(all_quotes, min_stale_ms=stale_ms)
+        if auto_stale
+        else stale_ms
+    )
+    meta["effective_stale_ms"] = effective_stale_ms
+
     closes = [b["close"] for b in raw_buckets]
     opens = [b["open"] for b in raw_buckets]
     bvc_series = compute_bvc_series(closes, opens, window=20)
@@ -299,7 +361,20 @@ def build_candles(
     valid_pcts = [p for p in oex_pcts if p is not None]
     global_mean = (sum(valid_pcts) / len(valid_pcts)) if valid_pcts else 0.0
 
-    # Causal rolling 20-bucket baseline + combined OEX% / OEX-volume z-score flagging
+    # Pre-collect tick observations for Time-of-Day seasonality baseline (1m / 1h)
+    tod_records: list[tuple] = []
+    distinct_tick_dates = set()
+    if resolution in ("1m", "1h"):
+        for idx, b in enumerate(raw_buckets):
+            if b["has_tick_data"] and oex_pcts[idx] is not None:
+                dt_et = datetime.fromtimestamp(int(b["time"]), tz=NY_TZ)
+                distinct_tick_dates.add(dt_et.date())
+                tod_records.append(
+                    (dt_et.date(), dt_et.hour * 60 + dt_et.minute, oex_pcts[idx], float(b["oex_volume"]))
+                )
+    use_tod = len(distinct_tick_dates) >= 3 and resolution in ("1m", "1h")
+    tod_hits = 0
+
     pct_history: list[float] = []
     vol_history: list[float] = []
     out: list[CandleBucketOut] = []
@@ -308,9 +383,14 @@ def build_candles(
         t_sec = int(b["time"])
         oex_pct = oex_pcts[i] or 0.0
         oex_vol = float(b["oex_volume"])
-        b_prints = prints_by_bucket.get(t_sec, [])
-        large_count = len(b_prints)
-        oex_notional = sum(p.price * p.size for p in b_prints)
+        raw_bucket_prints = prints_by_bucket.get(t_sec, [])
+        inst_prints = (
+            [p for p in raw_bucket_prints if not is_retail_subpenny(p.price)]
+            if exclude_retail_subpenny
+            else raw_bucket_prints
+        )
+        large_count = len(inst_prints)
+        oex_notional = sum(p.price * p.size for p in inst_prints)
         auction = is_auction_window(t_sec, resolution)
 
         z_score: Optional[float] = None
@@ -318,20 +398,29 @@ def build_candles(
         flagged = False
 
         if b["has_tick_data"] and oex_pcts[i] is not None:
-            if len(pct_history) >= 5:
-                win_p = pct_history[-20:]
-                mean_p = sum(win_p) / len(win_p)
-                var_p = sum((x - mean_p) ** 2 for x in win_p) / max(1, len(win_p) - 1)
-                std_p = max(math.sqrt(var_p), 1.0)
+            tod_pcts: list[float] = []
+            tod_vols: list[float] = []
+            if use_tod:
+                dt_et = datetime.fromtimestamp(t_sec, tz=NY_TZ)
+                tod_pcts, tod_vols = _tod_prior_samples(
+                    tod_records, dt_et.date(), dt_et.hour * 60 + dt_et.minute, resolution
+                )
+
+            if len(tod_pcts) >= 5:
+                mean_p, std_p = _z_stats(tod_pcts)
+                mean_v, std_v = _z_stats(tod_vols)
                 z_pct = (oex_pct - mean_p) / std_p
-
-                win_v = vol_history[-20:]
-                mean_v = sum(win_v) / len(win_v)
-                var_v = sum((x - mean_v) ** 2 for x in win_v) / max(1, len(win_v) - 1)
-                std_v = max(math.sqrt(var_v), 1.0)
                 z_vol = (oex_vol - mean_v) / std_v
-
-                # Combined institutional anomaly: OEX% spike OR OEX volume spike when OEX% >= baseline
+                effective_z = max(z_pct, z_vol) if oex_pct >= mean_p * 1.15 else z_pct
+                z_score = round(effective_z, 2)
+                baseline = round(mean_p, 2)
+                flagged = (effective_z >= z_threshold) and (large_count >= 1)
+                tod_hits += 1
+            elif len(pct_history) >= 5:
+                mean_p, std_p = _z_stats(pct_history[-20:])
+                mean_v, std_v = _z_stats(vol_history[-20:])
+                z_pct = (oex_pct - mean_p) / std_p
+                z_vol = (oex_vol - mean_v) / std_v
                 effective_z = max(z_pct, z_vol) if oex_pct >= mean_p * 1.15 else z_pct
                 z_score = round(effective_z, 2)
                 baseline = round(mean_p, 2)
@@ -347,7 +436,6 @@ def build_candles(
         if suppress_auction and auction:
             flagged = False
 
-        # Classify prints if flagged or prints already have quotes cached
         side: Optional[str] = None
         buy_pct = 0.0
         sell_pct = 0.0
@@ -356,7 +444,7 @@ def build_candles(
         confidence: Optional[str] = None
         programs = 0
 
-        if b_prints and (flagged or all_quotes):
+        if raw_bucket_prints and (flagged or all_quotes):
             b_start_ns = t_sec * 1_000_000_000
             b_end_ns = bucket_end_seconds(t_sec, resolution) * 1_000_000_000
             lo_q = bisect_left(all_quote_ts, b_start_ns - 60_000_000_000)
@@ -364,12 +452,17 @@ def build_candles(
             local_quotes = all_quotes[lo_q:hi_q]
             if local_quotes:
                 classified, clusters = classify_prints(
-                    b_prints,
+                    raw_bucket_prints,
                     local_quotes,
-                    stale_ms=stale_ms,
+                    stale_ms=effective_stale_ms,
                     cluster_window_sec=cluster_window_sec,
+                    exclude_retail_subpenny=exclude_retail_subpenny,
                 )
-                agg = aggregate_bucket_classification(classified, bvc_buy_fraction=bvc_series[i])
+                agg = aggregate_bucket_classification(
+                    classified,
+                    bvc_buy_fraction=bvc_series[i],
+                    exclude_retail_subpenny=exclude_retail_subpenny,
+                )
                 side = agg["side"]
                 buy_pct = agg["buy_pct"]
                 sell_pct = agg["sell_pct"]
@@ -410,4 +503,43 @@ def build_candles(
             )
         )
 
-    return out
+    if tod_hits > 0:
+        meta["baseline_mode"] = f"tod_{len(distinct_tick_dates)}d"
+    return out, meta
+
+
+def build_candles(
+    cache: CacheStore,
+    symbol: str,
+    resolution: str,
+    lookback_days: int = 30,
+    z_threshold: float = 2.0,
+    fallback_mult: float = 1.5,
+    min_size: float = 10_000,
+    min_notional: float = 200_000.0,
+    size_mode: str = "or",
+    stale_ms: float = 500.0,
+    auto_stale: bool = True,
+    auto_adv: bool = True,
+    exclude_retail_subpenny: bool = True,
+    suppress_auction: bool = True,
+    cluster_window_sec: float = 90.0,
+) -> list[CandleBucketOut]:
+    candles, _ = build_candles_with_meta(
+        cache=cache,
+        symbol=symbol,
+        resolution=resolution,
+        lookback_days=lookback_days,
+        z_threshold=z_threshold,
+        fallback_mult=fallback_mult,
+        min_size=min_size,
+        min_notional=min_notional,
+        size_mode=size_mode,
+        stale_ms=stale_ms,
+        auto_stale=auto_stale,
+        auto_adv=auto_adv,
+        exclude_retail_subpenny=exclude_retail_subpenny,
+        suppress_auction=suppress_auction,
+        cluster_window_sec=cluster_window_sec,
+    )
+    return candles

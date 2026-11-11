@@ -50,3 +50,4 @@ export class StatusBar {
     this.noteEl.textContent = msg;
   }
 }
+

@@ -6,11 +6,44 @@ from bisect import bisect_right
 import math
 from typing import Iterable, Optional
 
-from backend.config import ISO_CONDITION_CODE
+from backend.config import (
+    AVG_PRICE_CONDITIONS_BY_TAPE,
+    ISO_CONDITION_CODE,
+    LATE_REPORT_CONDITIONS_BY_TAPE,
+)
 from backend.models import ClassifiedPrint, RawQuote, RawTrade
 
 
 _EPS = 1e-6
+
+
+def is_retail_subpenny(price: float) -> bool:
+    """True when stock >= $1.00 prints at non-midpoint sub-penny (likely retail wholesaler)."""
+    if price < 1.0:
+        return False
+    rem = abs((price * 200.0) - round(price * 200.0))
+    return rem > 1e-3
+
+
+def estimate_adaptive_stale_ms(
+    quotes: list[RawQuote],
+    min_stale_ms: float = 500.0,
+    max_stale_ms: float = 3000.0,
+) -> float:
+    """Adapt quote staleness cutoff to each ticker's intra-cluster median NBBO update cadence."""
+    if len(quotes) < 10:
+        return min_stale_ms
+    ordered = sorted(quotes, key=lambda q: q.ts_ns)
+    gaps_ms: list[float] = []
+    for i in range(1, len(ordered)):
+        gap = (ordered[i].ts_ns - ordered[i - 1].ts_ns) / 1_000_000.0
+        if 0.0 < gap <= 15_000.0:
+            gaps_ms.append(gap)
+    if len(gaps_ms) < 8:
+        return min_stale_ms
+    gaps_ms.sort()
+    median_gap = gaps_ms[len(gaps_ms) // 2]
+    return round(min(max_stale_ms, max(min_stale_ms, 2.5 * median_gap)), 1)
 
 
 def _sign(delta: float, eps: float = _EPS) -> int:
@@ -40,6 +73,41 @@ def match_quote_before(
     return quotes[idx]
 
 
+def _unknown_print(
+    trade: RawTrade,
+    reason: str,
+    *,
+    is_iso: bool,
+    is_late: bool,
+    is_retail: bool,
+    bid: Optional[float] = None,
+    ask: Optional[float] = None,
+    age_ms: Optional[float] = None,
+    stale: bool = False,
+) -> ClassifiedPrint:
+    return ClassifiedPrint(
+        ts_ns=trade.ts_ns,
+        price=trade.price,
+        size=trade.size,
+        exchange=trade.exchange,
+        tape=trade.tape,
+        conditions=trade.conditions,
+        lr_side="UNKNOWN",
+        emo_side="UNKNOWN",
+        final_side="UNKNOWN",
+        conf=0.0,
+        bid=bid,
+        ask=ask,
+        quote_age_ms=round(age_ms, 2) if age_ms is not None else None,
+        spread_bps=None,
+        stale=stale,
+        iso=is_iso,
+        reason=reason,
+        late_report=is_late,
+        retail_subpenny=is_retail,
+    )
+
+
 def classify_print(
     trade: RawTrade,
     quote: Optional[RawQuote],
@@ -47,26 +115,23 @@ def classify_print(
 ) -> ClassifiedPrint:
     """Classify a single print using Lee-Ready, EMO, spread-relative confidence, staleness, and ISO boost."""
     is_iso = ISO_CONDITION_CODE in trade.conditions
+    is_retail = is_retail_subpenny(trade.price)
+    tape_key = trade.tape if trade.tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
+    late_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key]
+    avg_codes = AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
+
+    if any(c in late_codes for c in trade.conditions):
+        return _unknown_print(
+            trade, "LATE_REPORT", is_iso=is_iso, is_late=True, is_retail=is_retail
+        )
+    if any(c in avg_codes for c in trade.conditions):
+        return _unknown_print(
+            trade, "AVG_PRICE", is_iso=is_iso, is_late=True, is_retail=is_retail
+        )
 
     if quote is None:
-        return ClassifiedPrint(
-            ts_ns=trade.ts_ns,
-            price=trade.price,
-            size=trade.size,
-            exchange=trade.exchange,
-            tape=trade.tape,
-            conditions=trade.conditions,
-            lr_side="UNKNOWN",
-            emo_side="UNKNOWN",
-            final_side="UNKNOWN",
-            conf=0.0,
-            bid=None,
-            ask=None,
-            quote_age_ms=None,
-            spread_bps=None,
-            stale=False,
-            iso=is_iso,
-            reason="NO_QUOTE",
+        return _unknown_print(
+            trade, "NO_QUOTE", is_iso=is_iso, is_late=False, is_retail=is_retail
         )
 
     age_ms = (trade.ts_ns - quote.ts_ns) / 1_000_000.0
@@ -75,24 +140,16 @@ def classify_print(
     bid = quote.bid
     ask = quote.ask
     if bid <= 0.0 or ask <= 0.0 or ask <= bid + _EPS:
-        return ClassifiedPrint(
-            ts_ns=trade.ts_ns,
-            price=trade.price,
-            size=trade.size,
-            exchange=trade.exchange,
-            tape=trade.tape,
-            conditions=trade.conditions,
-            lr_side="UNKNOWN",
-            emo_side="UNKNOWN",
-            final_side="UNKNOWN",
-            conf=0.0,
+        return _unknown_print(
+            trade,
+            "BAD_SPREAD",
+            is_iso=is_iso,
+            is_late=False,
+            is_retail=is_retail,
             bid=bid,
             ask=ask,
-            quote_age_ms=round(age_ms, 2),
-            spread_bps=None,
+            age_ms=age_ms,
             stale=is_stale,
-            iso=is_iso,
-            reason="BAD_SPREAD",
         )
 
     mid = (bid + ask) * 0.5
@@ -177,6 +234,8 @@ def classify_print(
         stale=is_stale,
         iso=is_iso,
         reason=reason,
+        late_report=False,
+        retail_subpenny=is_retail,
     )
 
 
@@ -185,6 +244,7 @@ def classify_prints(
     quotes: list[RawQuote],
     stale_ms: float = 500.0,
     cluster_window_sec: float = 90.0,
+    exclude_retail_subpenny: bool = True,
 ) -> tuple[list[ClassifiedPrint], list[dict]]:
     """Classify a sequence of prints and group consecutive same-side prints into program clusters."""
     sorted_quotes = sorted(quotes, key=lambda q: q.ts_ns)
@@ -195,13 +255,18 @@ def classify_prints(
         q = match_quote_before(sorted_quotes, quote_ts, t.ts_ns)
         classified.append(classify_print(t, q, stale_ms=stale_ms))
 
-    clusters = cluster_prints(classified, window_sec=cluster_window_sec)
+    clusters = cluster_prints(
+        classified,
+        window_sec=cluster_window_sec,
+        exclude_retail_subpenny=exclude_retail_subpenny,
+    )
     return classified, clusters
 
 
 def cluster_prints(
     prints: list[ClassifiedPrint],
     window_sec: float = 90.0,
+    exclude_retail_subpenny: bool = True,
 ) -> list[dict]:
     """Tier 2D: Group consecutive non-stale same-side prints within `window_sec` into program events."""
     window_ns = int(window_sec * 1_000_000_000)
@@ -226,7 +291,12 @@ def cluster_prints(
             )
 
     for p in prints:
-        if p.stale or p.final_side not in ("BUY", "SELL"):
+        if (
+            p.stale
+            or p.late_report
+            or (exclude_retail_subpenny and p.retail_subpenny)
+            or p.final_side not in ("BUY", "SELL")
+        ):
             continue
         if (
             cur_group
@@ -274,6 +344,7 @@ def compute_bvc_series(closes: list[float], opens: list[float], window: int = 20
 def aggregate_bucket_classification(
     prints: list[ClassifiedPrint],
     bvc_buy_fraction: Optional[float] = None,
+    exclude_retail_subpenny: bool = True,
 ) -> dict:
     """Aggregate classified prints into BUY/SELL/UNKNOWN shares and BVC-validated confidence."""
     if not prints:
@@ -283,12 +354,21 @@ def aggregate_bucket_classification(
             "sell_pct": 0.0,
             "unk_pct": 0.0,
             "stale_count": 0,
+            "late_count": 0,
+            "retail_count": 0,
             "confidence": None,
             "bvc_agrees": None,
         }
 
     stale_count = sum(1 for p in prints if p.stale)
-    active = [p for p in prints if not p.stale]
+    late_count = sum(1 for p in prints if p.late_report)
+    retail_count = sum(1 for p in prints if p.retail_subpenny)
+
+    active = [
+        p
+        for p in prints
+        if not p.stale and not (exclude_retail_subpenny and p.retail_subpenny)
+    ]
 
     if not active:
         return {
@@ -297,6 +377,8 @@ def aggregate_bucket_classification(
             "sell_pct": 0.0,
             "unk_pct": 100.0,
             "stale_count": stale_count,
+            "late_count": late_count,
+            "retail_count": retail_count,
             "confidence": "LOW",
             "bvc_agrees": None,
         }
@@ -313,6 +395,8 @@ def aggregate_bucket_classification(
             "sell_pct": 0.0,
             "unk_pct": 100.0,
             "stale_count": stale_count,
+            "late_count": late_count,
+            "retail_count": retail_count,
             "confidence": "LOW",
             "bvc_agrees": None,
         }
@@ -367,6 +451,9 @@ def aggregate_bucket_classification(
         "sell_pct": sell_pct,
         "unk_pct": unk_pct,
         "stale_count": stale_count,
+        "late_count": late_count,
+        "retail_count": retail_count,
         "confidence": confidence,
         "bvc_agrees": bvc_agrees,
     }
+

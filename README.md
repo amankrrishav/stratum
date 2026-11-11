@@ -27,3 +27,4 @@ Open `http://localhost:8000` in your browser.
 ```bash
 .venv/bin/pytest -v
 ```
+

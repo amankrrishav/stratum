@@ -195,8 +195,23 @@
   <div class="ov-label">1d Lookback Window <span id="days-val">30d</span></div>
   <input type="range" id="days-slider" min="0" max="3" value="2">
 
-  <div class="ov-label">Stale Quote Cutoff <span id="stale-val">500ms</span></div>
+  <div class="ov-label">Stale Quote Floor <span id="stale-val">500ms</span></div>
   <input type="range" id="stale-slider" min="100" max="2000" step="100" value="500">
+
+  <div class="ov-row">
+    <label for="auto-stale-toggle">Adaptive Quote Stale Cutoff</label>
+    <input type="checkbox" id="auto-stale-toggle" checked>
+  </div>
+
+  <div class="ov-row">
+    <label for="auto-adv-toggle">Scale Block $ to 20d ADV</label>
+    <input type="checkbox" id="auto-adv-toggle" checked>
+  </div>
+
+  <div class="ov-row">
+    <label for="retail-filter-toggle">Exclude Sub-Penny Retail Fills</label>
+    <input type="checkbox" id="retail-filter-toggle" checked>
+  </div>
 
   <div class="ov-row">
     <label for="auction-toggle">Suppress 1m Open/Close Auctions</label>

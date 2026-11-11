@@ -43,6 +43,9 @@ export function fetchCandles(params) {
     min_notional: String(params.min_notional),
     size_mode: params.size_mode,
     stale_ms: String(params.stale_ms),
+    auto_stale: String(params.auto_stale ?? true),
+    auto_adv: String(params.auto_adv ?? true),
+    exclude_retail_subpenny: String(params.exclude_retail_subpenny ?? true),
     suppress_auction: String(params.suppress_auction),
     auto_fetch: String(params.auto_fetch ?? true),
   });
@@ -58,6 +61,9 @@ export function fetchBucketDetail(params) {
     min_notional: String(params.min_notional),
     size_mode: params.size_mode,
     stale_ms: String(params.stale_ms),
+    auto_stale: String(params.auto_stale ?? true),
+    auto_adv: String(params.auto_adv ?? true),
+    exclude_retail_subpenny: String(params.exclude_retail_subpenny ?? true),
   });
   if (params.bvc_buy_fraction != null) qs.set('bvc_buy_fraction', String(params.bvc_buy_fraction));
   if (params.z_score != null) qs.set('z_score', String(params.z_score));
