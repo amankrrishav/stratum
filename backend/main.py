@@ -17,13 +17,12 @@ from backend.bucketer import (
     compute_adv_dollars_20d,
     is_auction_window,
     resolve_effective_notional,
+    resolve_effective_stale_ms,
 )
 from backend.cache import CacheStore
 from backend.classifier import (
     aggregate_bucket_classification,
     classify_prints,
-    estimate_adaptive_stale_ms,
-    is_retail_subpenny,
 )
 from backend.config import DEFAULT_TICKERS, OFF_EXCHANGE_CODE, Settings, settings
 from backend.demo_data import generate_demo_bucket_detail, generate_demo_candles
@@ -57,20 +56,55 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    def _enrich_flagged_buckets(symbol: str, resolution: str, candles: list) -> int:
-        """Enrich NBBO quotes for flagged buckets that haven't been quote-matched yet."""
+    def _build(
+        symbol: str,
+        resolution: str,
+        *,
+        lookback_days: int,
+        z_threshold: float,
+        min_size: float,
+        min_notional: float,
+        size_mode: str,
+        stale_ms: float,
+        auto_stale: bool,
+        auto_adv: bool,
+        exclude_retail_subpenny: bool,
+        suppress_auction: bool,
+    ) -> tuple[list, dict]:
+        return build_candles_with_meta(
+            cache=cache,
+            symbol=symbol,
+            resolution=resolution,
+            lookback_days=lookback_days,
+            z_threshold=z_threshold,
+            fallback_mult=active_cfg.default_fallback_mult,
+            min_size=min_size,
+            min_notional=min_notional,
+            size_mode=size_mode,
+            stale_ms=stale_ms,
+            auto_stale=auto_stale,
+            auto_adv=auto_adv,
+            exclude_retail_subpenny=exclude_retail_subpenny,
+            suppress_auction=suppress_auction,
+            cluster_window_sec=active_cfg.default_cluster_window_sec,
+        )
+
+    def _enrich_flagged_buckets(
+        symbol: str,
+        resolution: str,
+        candles: list,
+        *,
+        min_size: float,
+        eff_notional: float,
+        size_mode: str,
+    ) -> int:
+        """Enrich NBBO quotes for newest flagged buckets matching active block filters."""
         if not fetcher.is_configured:
             return 0
         flagged = [c for c in candles if c.flagged and c.large_prints > 0]
         if not flagged:
             return 0
-        eff_notional = resolve_effective_notional(
-            active_cfg.default_min_notional,
-            compute_adv_dollars_20d(cache, symbol),
-            auto_adv=active_cfg.default_auto_adv,
-        )
         calls = 0
-        # Prioritize newest flagged buckets first so recent sessions enrich immediately
         for bucket in reversed(flagged[-12:]):
             b_start_ns = bucket.time * 1_000_000_000
             b_end_ns = bucket_end_seconds(bucket.time, resolution) * 1_000_000_000
@@ -78,22 +112,20 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 symbol,
                 b_start_ns,
                 b_end_ns,
-                min_size=active_cfg.default_min_size,
+                min_size=min_size,
                 min_notional=eff_notional,
-                size_mode=active_cfg.default_size_mode,
+                size_mode=size_mode,
             )
             calls += fetcher.ensure_quotes_for_prints(symbol, prints[:60], max_api_calls=15)
         return calls
 
     def _on_bg_complete(sym: str) -> None:
         for res in ("1m", "1h"):
-            c_list, _ = build_candles_with_meta(
-                cache=cache,
-                symbol=sym,
-                resolution=res,
+            c_list, meta = _build(
+                sym,
+                res,
                 lookback_days=active_cfg.default_lookback_days,
                 z_threshold=active_cfg.default_z_threshold,
-                fallback_mult=active_cfg.default_fallback_mult,
                 min_size=active_cfg.default_min_size,
                 min_notional=active_cfg.default_min_notional,
                 size_mode=active_cfg.default_size_mode,
@@ -102,9 +134,15 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 auto_adv=active_cfg.default_auto_adv,
                 exclude_retail_subpenny=active_cfg.default_exclude_retail_subpenny,
                 suppress_auction=active_cfg.default_suppress_auction,
-                cluster_window_sec=active_cfg.default_cluster_window_sec,
             )
-            _enrich_flagged_buckets(sym, res, c_list)
+            _enrich_flagged_buckets(
+                sym,
+                res,
+                c_list,
+                min_size=active_cfg.default_min_size,
+                eff_notional=meta["effective_min_notional"],
+                size_mode=active_cfg.default_size_mode,
+            )
 
     @app.get("/api/health")
     def health() -> dict:
@@ -188,10 +226,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             except Exception as exc:
                 warning = f"Alpaca bar seed failed: {exc}"
 
-            if not cached_dates:
+            if fetcher.needs_latest_day_refresh(sym):
                 fetcher.start_background_fetch(sym, days=1, force=False, on_complete=_on_bg_complete)
                 if not warning:
-                    warning = f"Streaming {sym} delayed SIP trades in background..."
+                    warning = f"Refreshing latest {sym} delayed SIP session in background..."
 
         if not cached_dates and not fetcher.is_configured:
             demo = generate_demo_candles(
@@ -214,13 +252,11 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 warning="Alpaca keys missing in .env — displaying deterministic offline sample data.",
             )
 
-        candles, meta = build_candles_with_meta(
-            cache=cache,
-            symbol=sym,
-            resolution=resolution,
+        candles, meta = _build(
+            sym,
+            resolution,
             lookback_days=lookback_days,
             z_threshold=z_threshold,
-            fallback_mult=active_cfg.default_fallback_mult,
             min_size=min_size,
             min_notional=min_notional,
             size_mode=size_mode,
@@ -229,20 +265,24 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             auto_adv=auto_adv,
             exclude_retail_subpenny=exclude_retail_subpenny,
             suppress_auction=suppress_auction,
-            cluster_window_sec=active_cfg.default_cluster_window_sec,
         )
 
         # Auto-enrich flagged buckets on first view if quotes weren't cached yet
         if fetcher.is_configured and any(c.flagged and c.side == "UNKNOWN" for c in candles):
-            used = _enrich_flagged_buckets(sym, resolution, candles)
+            used = _enrich_flagged_buckets(
+                sym,
+                resolution,
+                candles,
+                min_size=min_size,
+                eff_notional=meta["effective_min_notional"],
+                size_mode=size_mode,
+            )
             if used > 0:
-                candles, meta = build_candles_with_meta(
-                    cache=cache,
-                    symbol=sym,
-                    resolution=resolution,
+                candles, meta = _build(
+                    sym,
+                    resolution,
                     lookback_days=lookback_days,
                     z_threshold=z_threshold,
-                    fallback_mult=active_cfg.default_fallback_mult,
                     min_size=min_size,
                     min_notional=min_notional,
                     size_mode=size_mode,
@@ -251,7 +291,6 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                     auto_adv=auto_adv,
                     exclude_retail_subpenny=exclude_retail_subpenny,
                     suppress_auction=suppress_auction,
-                    cluster_window_sec=active_cfg.default_cluster_window_sec,
                 )
 
         mode = "live_delayed_sip" if fetcher.is_configured else "cached_only"
@@ -370,8 +409,22 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         quotes = cache.get_quotes_range(sym, start_ns - 300_000_000_000, end_ns)
         effective_stale_ms = stale_ms
         if auto_stale:
-            day_quotes = cache.get_quotes_range(sym, start_ns - 86400 * 1_000_000_000, end_ns)
-            effective_stale_ms = estimate_adaptive_stale_ms(day_quotes or quotes, min_stale_ms=stale_ms)
+            cadence_start_ns = start_ns - 15 * 86400 * 1_000_000_000
+            range_quotes = cache.get_quotes_range(sym, cadence_start_ns, end_ns)
+            range_prints = cache.get_oex_prints(
+                sym,
+                cadence_start_ns,
+                end_ns,
+                min_size=min_size,
+                min_notional=effective_notional,
+                size_mode=size_mode,
+            )
+            effective_stale_ms = resolve_effective_stale_ms(
+                range_quotes or quotes,
+                prints=range_prints or prints,
+                stale_ms=stale_ms,
+                auto_stale=True,
+            )
 
         classified, clusters = classify_prints(
             prints,

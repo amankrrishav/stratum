@@ -210,3 +210,18 @@ def test_subpenny_retail_detection_and_bucket_exclusion():
     assert agg["side"] == "SELL"
     assert agg["sell_pct"] == 100.0
 
+
+def test_adaptive_stale_ms_uses_fallback_lags_when_few_quotes():
+    sparse_quotes = [_quote(1000, 100.0, 100.1), _quote(2000, 100.05, 100.15)]
+    assert estimate_adaptive_stale_ms(sparse_quotes, min_stale_ms=500.0) == 500.0
+
+    # Fewer than 8 inter-quote gaps: falls back to 1.5 * median trade-to-quote lag
+    stale = estimate_adaptive_stale_ms(
+        sparse_quotes,
+        min_stale_ms=500.0,
+        max_stale_ms=3000.0,
+        fallback_lags_ms=[1000.0, 1200.0, 1400.0],
+    )
+    assert stale == 1800.0
+
+

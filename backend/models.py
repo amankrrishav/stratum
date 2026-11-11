@@ -17,6 +17,7 @@ class RawTrade:
     tape: str
     prev_price: Optional[float] = None
     next_price: Optional[float] = None
+    trade_id: int = 0
 
 
 @dataclass(slots=True)

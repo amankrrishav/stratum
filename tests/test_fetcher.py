@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from backend.cache import CacheStore
 from backend.config import Settings
-from backend.fetcher import AlpacaFetcher, parse_ts_ns, session_bounds_utc
+from backend.fetcher import NY_TZ, AlpacaFetcher, parse_ts_ns, session_bounds_utc
+from backend.models import RawTrade
 
 
 def test_parse_ts_ns_nanosecond_precision():
@@ -114,3 +116,111 @@ def test_sync_us_listed_assets_excludes_otc_and_untradable(tmp_path: Path):
     assert cache.search_assets("DEAD") == []
     res = cache.search_assets("nvidia")
     assert len(res) == 1 and res[0]["symbol"] == "NVDA" and res[0]["exchange"] == "NASDAQ"
+
+
+def test_same_nanosecond_split_fills_preserved_by_trade_id(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "c")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    page = {
+        "trades": {
+            "NVDA": [
+                {"i": 1000, "t": "2026-11-09T15:00:02.000000000Z", "p": 141.00, "s": 500, "x": "Q", "c": ["@"], "z": "C"},
+                {"i": 1001, "t": "2026-11-09T15:00:03.000000000Z", "p": 141.05, "s": 5000, "x": "D", "c": ["@"], "z": "C"},
+                {"i": 1002, "t": "2026-11-09T15:00:03.000000000Z", "p": 141.05, "s": 5000, "x": "D", "c": ["@"], "z": "C"},
+                {"i": 1003, "t": "2026-11-09T15:00:04.000000000Z", "p": 141.10, "s": 400, "x": "N", "c": ["@"], "z": "C"},
+            ]
+        },
+        "next_page_token": None,
+    }
+    mock_client = MagicMock()
+    mock_client.get.side_effect = [
+        {"D": "FINRA ADF", "Q": "NASDAQ OMX"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        page,
+    ]
+    fetcher._client = mock_client
+    fetcher.verify_meta_once()
+    res = fetcher.fetch_trading_day_trades("NVDA", date(2026, 11, 9), force=True)
+
+    assert res["oex_stored"] == 2
+    prints = cache.get_oex_prints("NVDA", 0, 2**62)
+    assert len(prints) == 2
+    assert {p.trade_id for p in prints} == {1001, 1002}
+
+
+def test_legacy_oex_prints_migration_adds_trade_id_without_data_loss(tmp_path: Path):
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE oex_prints (
+            symbol      TEXT NOT NULL,
+            ts_ns       INTEGER NOT NULL,
+            price       REAL NOT NULL,
+            size        REAL NOT NULL,
+            exchange    TEXT NOT NULL,
+            conditions  TEXT NOT NULL,
+            tape        TEXT NOT NULL,
+            prev_price  REAL,
+            next_price  REAL,
+            PRIMARY KEY (symbol, ts_ns, price, size)
+        );
+        INSERT INTO oex_prints VALUES ('NVDA', 1000000000, 140.0, 500.0, 'D', '@', 'C', 139.9, 140.1);
+        INSERT INTO oex_prints VALUES ('NVDA', 2000000000, 141.0, 600.0, 'D', '@', 'C', 140.9, 141.1);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    cache = CacheStore(db_path)
+    with cache._conn() as c:
+        cols = {row["name"] for row in c.execute("PRAGMA table_info(oex_prints)").fetchall()}
+    assert "trade_id" in cols
+
+    prints = cache.get_oex_prints("NVDA", 0, 2**62)
+    assert len(prints) == 2
+
+    # Adding a new same-ns/same-price/same-size split fill with distinct trade_id must not collide with migrated trade_id=0
+    inserted = cache.insert_oex_prints(
+        "NVDA",
+        [RawTrade(ts_ns=1_000_000_000, price=140.0, size=500.0, exchange="D", conditions=("@",), tape="C", trade_id=42)],
+    )
+    assert inserted == 1
+    assert len(cache.get_oex_prints("NVDA", 0, 2**62)) == 3
+
+
+def test_needs_latest_day_refresh_checks_latest_session_seal(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "d")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+    fetcher._client = MagicMock()
+    latest = date(2020, 1, 2)
+
+    with patch("backend.fetcher.recent_weekdays", return_value=[latest]):
+        # Older date cached, but latest session missing -> needs refresh
+        cache.log_fetch("NVDA", "2020-01-01", 1, 10, 1, 1, "ok")
+        assert fetcher.needs_latest_day_refresh("NVDA") is True
+
+        # Latest day fetched mid-session before 16:17 ET seal -> unsealed & stale -> needs refresh
+        midday_ts = int(datetime(2020, 1, 2, 13, 0, tzinfo=NY_TZ).timestamp())
+        cache.log_fetch("NVDA", latest.isoformat(), 1, 10, 1, 1, "ok")
+        with cache._conn() as c:
+            c.execute(
+                "UPDATE fetch_log SET fetched_at = ? WHERE symbol = ? AND trade_date = ?",
+                (midday_ts, "NVDA", latest.isoformat()),
+            )
+        assert fetcher.needs_latest_day_refresh("NVDA") is True
+
+        # Once fetched after close + (buffer+1)m seal, latest day (even holiday_or_empty) stays sealed
+        sealed_ts = int(datetime(2020, 1, 2, 16, 20, tzinfo=NY_TZ).timestamp())
+        with cache._conn() as c:
+            c.execute(
+                "UPDATE fetch_log SET fetched_at = ?, status = 'holiday_or_empty' WHERE symbol = ? AND trade_date = ?",
+                (sealed_ts, "NVDA", latest.isoformat()),
+            )
+        assert fetcher.needs_latest_day_refresh("NVDA") is False
+

@@ -7,10 +7,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from backend.bucketer import (
+    _merge_daily_and_tick_bars,
+    _merge_intraday_bars_and_ticks,
     build_candles,
     build_candles_with_meta,
     is_auction_window,
     resolve_effective_notional,
+    resolve_effective_stale_ms,
 )
 from backend.cache import CacheStore
 from backend.models import RawQuote, RawTrade
@@ -177,4 +180,96 @@ def test_adv_scaled_notional_and_tod_baseline(tmp_path: Path):
     today_bar = [c for c in candles if c.time == int(base_day.timestamp())][0]
     assert today_bar.flagged is True
     assert today_bar.side == "BUY"
+
+
+def test_weekly_partial_coverage_and_split_mismatch_oex_override():
+    # Partial-week tick coverage should scale OEX% by tick-covered volume, not whole-week daily vol
+    mon = datetime(2026, 11, 2, 16, 0, tzinfo=NY_TZ)
+    daily_bars = [
+        {
+            "ts": int((mon + timedelta(days=i)).timestamp()),
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 1_000_000.0,
+            "vwap": 100.5,
+        }
+        for i in range(5)
+    ]
+    tick_buckets = [
+        {
+            "time": int((mon + timedelta(days=i)).timestamp()),
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 1_000_000.0,
+            "oex_volume": 400_000.0,
+            "notional": 100_500_000.0,
+            "has_tick_data": True,
+        }
+        for i in (3, 4)
+    ]
+    weekly = _merge_daily_and_tick_bars(daily_bars, tick_buckets, "1w")
+    assert len(weekly) == 1
+    assert weekly[0]["volume"] == 5_000_000.0
+    assert weekly[0]["oex_volume"] == 800_000.0
+    assert weekly[0]["oex_pct_override"] == 40.0
+    assert weekly[0]["has_tick_data"] is True
+
+    # 1d split-adjusted daily close ($50) vs raw pre-split trade close ($100) keeps split-adjusted OHLCV
+    split_day = [daily_bars[0] | {"close": 50.0, "open": 49.0, "high": 51.0, "low": 48.0}]
+    raw_tick = [tick_buckets[0] | {"time": daily_bars[0]["ts"], "close": 100.0, "volume": 100_000.0, "oex_volume": 40_000.0}]
+    daily = _merge_daily_and_tick_bars(split_day, raw_tick, "1d")
+    assert len(daily) == 1
+    assert daily[0]["close"] == 50.0
+    assert daily[0]["oex_pct_override"] == 40.0
+    assert daily[0]["has_tick_data"] is True
+
+
+def test_intraday_1h_partial_hour_preserves_full_bar_ohlcv():
+    hour_start = datetime(2026, 11, 10, 10, 0, tzinfo=NY_TZ)
+    intraday_rows = [
+        {
+            "ts_min": int((hour_start + timedelta(minutes=m)).timestamp()),
+            "open": 100.0,
+            "high": 105.0 if m == 50 else 101.0,
+            "low": 99.5,
+            "close": 102.0 if m == 59 else 100.5,
+            "volume": 1_000.0,
+        }
+        for m in range(60)
+    ]
+    tick_rows = [
+        {
+            "ts_min": int((hour_start + timedelta(minutes=m)).timestamp()),
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.5,
+            "close": 100.5,
+            "total_vol": 1_000.0,
+            "oex_vol": 500.0,
+            "oex_count": 2,
+            "total_count": 10,
+            "vwap_num": 100.2 * 1_000.0,
+        }
+        for m in range(20)
+    ]
+    merged = _merge_intraday_bars_and_ticks(intraday_rows, tick_rows, "1h")
+    assert len(merged) == 1
+    assert merged[0]["high"] == 105.0
+    assert merged[0]["close"] == 102.0
+    assert merged[0]["volume"] == 60_000.0
+    assert merged[0]["oex_volume"] == 10_000.0
+    assert merged[0]["oex_pct_override"] == 50.0
+    assert merged[0]["has_tick_data"] is True
+
+
+def test_resolve_effective_stale_ms_matches_fallback_trade_lag():
+    quotes = [RawQuote(ts_ns=1_000_000_000, bid=99.9, ask=100.1, bid_sz=100, ask_sz=100)]
+    prints = [RawTrade(ts_ns=2_200_000_000, price=100.1, size=500, exchange="D", conditions=("@",), tape="C")]
+    assert resolve_effective_stale_ms(quotes, prints, stale_ms=500.0, auto_stale=True) == 1800.0
+    assert resolve_effective_stale_ms(quotes, prints, stale_ms=500.0, auto_stale=False) == 500.0
+
 

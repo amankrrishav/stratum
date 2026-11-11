@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS minute_buckets (
 CREATE TABLE IF NOT EXISTS oex_prints (
     symbol      TEXT NOT NULL,
     ts_ns       INTEGER NOT NULL,
+    trade_id    INTEGER NOT NULL DEFAULT 0,
     price       REAL NOT NULL,
     size        REAL NOT NULL,
     exchange    TEXT NOT NULL,
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS oex_prints (
     tape        TEXT NOT NULL,
     prev_price  REAL,
     next_price  REAL,
-    PRIMARY KEY (symbol, ts_ns, price, size)
+    PRIMARY KEY (symbol, ts_ns, trade_id, price, size)
 );
 CREATE INDEX IF NOT EXISTS idx_oex_prints_sym_ts ON oex_prints(symbol, ts_ns);
 
@@ -115,13 +116,45 @@ class CacheStore:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(SCHEMA_SQL)
+            self._migrate_oex_prints_if_needed(conn)
+
+    @staticmethod
+    def _migrate_oex_prints_if_needed(conn: sqlite3.Connection) -> None:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(oex_prints)").fetchall()}
+        if "trade_id" in cols:
+            return
+        conn.executescript(
+            """
+            ALTER TABLE oex_prints RENAME TO oex_prints_old;
+            CREATE TABLE oex_prints (
+                symbol      TEXT NOT NULL,
+                ts_ns       INTEGER NOT NULL,
+                trade_id    INTEGER NOT NULL DEFAULT 0,
+                price       REAL NOT NULL,
+                size        REAL NOT NULL,
+                exchange    TEXT NOT NULL,
+                conditions  TEXT NOT NULL,
+                tape        TEXT NOT NULL,
+                prev_price  REAL,
+                next_price  REAL,
+                PRIMARY KEY (symbol, ts_ns, trade_id, price, size)
+            );
+            INSERT OR IGNORE INTO oex_prints (
+                symbol, ts_ns, trade_id, price, size, exchange, conditions, tape, prev_price, next_price
+            )
+            SELECT symbol, ts_ns, 0, price, size, exchange, conditions, tape, prev_price, next_price
+            FROM oex_prints_old;
+            DROP TABLE oex_prints_old;
+            CREATE INDEX IF NOT EXISTS idx_oex_prints_sym_ts ON oex_prints(symbol, ts_ns);
+            """
+        )
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         try:
             yield conn
@@ -313,6 +346,7 @@ class CacheStore:
             (
                 symbol,
                 t.ts_ns,
+                t.trade_id,
                 t.price,
                 t.size,
                 t.exchange,
@@ -329,9 +363,9 @@ class CacheStore:
             conn.executemany(
                 """
                 INSERT INTO oex_prints (
-                    symbol, ts_ns, price, size, exchange, conditions, tape, prev_price, next_price
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(symbol, ts_ns, price, size) DO UPDATE SET
+                    symbol, ts_ns, trade_id, price, size, exchange, conditions, tape, prev_price, next_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, ts_ns, trade_id, price, size) DO UPDATE SET
                     prev_price = COALESCE(excluded.prev_price, oex_prints.prev_price),
                     next_price = COALESCE(excluded.next_price, oex_prints.next_price)
                 """,
@@ -361,7 +395,7 @@ class CacheStore:
         with self._conn() as conn:
             rows = conn.execute(
                 f"""
-                SELECT ts_ns, price, size, exchange, conditions, tape, prev_price, next_price
+                SELECT ts_ns, trade_id, price, size, exchange, conditions, tape, prev_price, next_price
                 FROM oex_prints
                 WHERE symbol = ? AND ts_ns >= ? AND ts_ns < ? {filter_sql}
                 ORDER BY ts_ns ASC
@@ -379,6 +413,7 @@ class CacheStore:
                 tape=r["tape"],
                 prev_price=r["prev_price"],
                 next_price=r["next_price"],
+                trade_id=int(r["trade_id"] or 0),
             )
             for r in rows
         ]
@@ -505,7 +540,14 @@ class CacheStore:
             ).fetchall()
         return [str(r["trade_date"]) for r in rows]
 
-    def is_date_fresh(self, symbol: str, trade_date: str, ttl_seconds: int) -> bool:
+    def is_date_fresh(
+        self,
+        symbol: str,
+        trade_date: str,
+        ttl_seconds: int,
+        include_holidays: bool = False,
+        sealed_after_ts: Optional[int] = None,
+    ) -> bool:
         now = int(time.time())
         with self._conn() as conn:
             row = conn.execute(
@@ -515,10 +557,15 @@ class CacheStore:
                 """,
                 (symbol, trade_date),
             ).fetchone()
-        if not row or row["status"] != "ok":
+        if not row:
             return False
-        # Historical dates (>2 days old) never change, keep cached indefinitely unless forced
-        return (now - int(row["fetched_at"])) <= ttl_seconds
+        valid_statuses = ("ok", "holiday_or_empty") if include_holidays else ("ok",)
+        if row["status"] not in valid_statuses:
+            return False
+        fetched_at = int(row["fetched_at"])
+        if sealed_after_ts is not None and fetched_at >= sealed_after_ts:
+            return True
+        return (now - fetched_at) <= ttl_seconds
 
     def get_symbol_stats(self, symbol: str) -> dict:
         with self._conn() as conn:

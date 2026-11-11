@@ -16,6 +16,7 @@ from backend.classifier import (
     compute_bvc_series,
     estimate_adaptive_stale_ms,
     is_retail_subpenny,
+    match_quote_before,
 )
 from backend.config import Settings
 from backend.models import CandleBucketOut, RawQuote, RawTrade
@@ -163,6 +164,19 @@ def _merge_daily_and_tick_bars(
     if resolution in ("1d", "1Y"):
         for tb in tick_buckets:
             k = _bucket_key(int(tb["time"]), resolution)
+            existing = merged.get(k)
+            if existing is not None and existing["close"] > 0:
+                rel_diff = abs(tb["close"] - existing["close"]) / existing["close"]
+                if rel_diff >= 0.25:
+                    # Split-adjusted daily bar vs unadjusted raw trades: preserve clean OHLCV
+                    existing["oex_volume"] = tb["oex_volume"]
+                    existing["oex_pct_override"] = (
+                        round((tb["oex_volume"] / tb["volume"]) * 100.0, 2)
+                        if tb["volume"] > 0
+                        else 0.0
+                    )
+                    existing["has_tick_data"] = True
+                    continue
             merged[k] = tb
     else:
         tick_by_key: dict[int, dict] = defaultdict(lambda: {"vol": 0.0, "oex": 0.0})
@@ -171,8 +185,10 @@ def _merge_daily_and_tick_bars(
             tick_by_key[k]["vol"] += tb["volume"]
             tick_by_key[k]["oex"] += tb["oex_volume"]
         for k, tv in tick_by_key.items():
-            if k in merged and tv["oex"] > 0:
+            if k in merged and tv["oex"] > 0 and tv["vol"] > 0:
                 merged[k]["oex_volume"] = tv["oex"]
+                # Normalize partial-week / partial-month OEX% by tick-covered volume so 1w/1M isn't deflated
+                merged[k]["oex_pct_override"] = round((tv["oex"] / tv["vol"]) * 100.0, 2)
                 merged[k]["has_tick_data"] = True
 
     return [merged[k] for k in sorted(merged)]
@@ -185,9 +201,11 @@ def _merge_intraday_bars_and_ticks(
 ) -> list[dict]:
     """Merge fast intraday price bars (has_tick_data=False) with streamed minute_buckets (has_tick_data=True)."""
     base_map: dict[int, dict] = {}
+    bar_counts: dict[int, int] = defaultdict(int)
     for r in intraday_rows:
         ts_min = int(r["ts_min"])
         k = ts_min if resolution == "1m" else _bucket_key(ts_min, resolution)
+        bar_counts[k] += 1
         g = base_map.get(k)
         if g is None:
             base_map[k] = {
@@ -208,9 +226,24 @@ def _merge_intraday_bars_and_ticks(
             g["volume"] += float(r["volume"])
             g["notional"] += float(r["volume"]) * float(r["close"])
 
+    tick_counts: dict[int, int] = defaultdict(int)
+    for r in tick_rows:
+        ts_min = int(r["ts_min"])
+        k = ts_min if resolution == "1m" else _bucket_key(ts_min, resolution)
+        tick_counts[k] += 1
+
     tick_buckets = _aggregate_minute_rows(tick_rows, resolution)
     for tb in tick_buckets:
-        base_map[int(tb["time"])] = tb
+        k = int(tb["time"])
+        if resolution == "1h" and k in base_map and tick_counts[k] < bar_counts[k]:
+            # Streaming mid-hour: keep full-hour intraday OHLCV while surfacing live partial OEX stats
+            base_map[k]["oex_volume"] = tb["oex_volume"]
+            base_map[k]["oex_pct_override"] = (
+                round((tb["oex_volume"] / tb["volume"]) * 100.0, 2) if tb["volume"] > 0 else 0.0
+            )
+            base_map[k]["has_tick_data"] = True
+        else:
+            base_map[k] = tb
 
     return [base_map[k] for k in sorted(base_map)]
 
@@ -262,20 +295,41 @@ def _compute_combined_z(
     return round(effective_z, 2), round(med_p, 2)
 
 
+def resolve_effective_stale_ms(
+    quotes: list[RawQuote],
+    prints: Optional[list[RawTrade]] = None,
+    stale_ms: float = 500.0,
+    auto_stale: bool = True,
+) -> float:
+    """Shared adaptive staleness computation consistent across chart badges and bucket detail."""
+    if not auto_stale:
+        return stale_ms
+    ordered_q = sorted(quotes, key=lambda q: q.ts_ns)
+    lags: list[float] = []
+    if prints and ordered_q:
+        q_ts = [q.ts_ns for q in ordered_q]
+        for p in prints:
+            q = match_quote_before(ordered_q, q_ts, p.ts_ns)
+            if q is not None:
+                lags.append((p.ts_ns - q.ts_ns) / 1_000_000.0)
+    return estimate_adaptive_stale_ms(ordered_q, min_stale_ms=stale_ms, fallback_lags_ms=lags)
+
+
 def _tod_prior_samples(
-    history_records: list[tuple],
+    tod_by_min: dict[int, list[tuple]],
     cur_date,
     cur_mins: int,
     resolution: str,
 ) -> tuple[list[float], list[float]]:
-    """Gather prior-day same-time-of-day OEX% and OEX-volume samples."""
+    """O(1)-slot lookup of prior-day same-time-of-day OEX% and OEX-volume samples."""
     tol = 5 if resolution == "1m" else 30
     pcts: list[float] = []
     vols: list[float] = []
-    for rec_date, rec_mins, rec_pct, rec_vol in history_records:
-        if rec_date < cur_date and abs(rec_mins - cur_mins) <= tol:
-            pcts.append(rec_pct)
-            vols.append(rec_vol)
+    for m in range(max(0, cur_mins - tol), min(1439, cur_mins + tol) + 1):
+        for rec_date, rec_pct, rec_vol in tod_by_min.get(m, ()):
+            if rec_date < cur_date:
+                pcts.append(rec_pct)
+                vols.append(rec_vol)
     return pcts, vols
 
 
@@ -359,10 +413,8 @@ def build_candles_with_meta(
     )
     all_quote_ts = [q.ts_ns for q in all_quotes]
 
-    effective_stale_ms = (
-        estimate_adaptive_stale_ms(all_quotes, min_stale_ms=stale_ms)
-        if auto_stale
-        else stale_ms
+    effective_stale_ms = resolve_effective_stale_ms(
+        all_quotes, prints=all_prints, stale_ms=stale_ms, auto_stale=auto_stale
     )
     meta["effective_stale_ms"] = effective_stale_ms
 
@@ -372,7 +424,9 @@ def build_candles_with_meta(
 
     oex_pcts: list[Optional[float]] = []
     for b in raw_buckets:
-        if b["has_tick_data"] and b["volume"] > 0:
+        if b.get("oex_pct_override") is not None:
+            oex_pcts.append(float(b["oex_pct_override"]))
+        elif b["has_tick_data"] and b["volume"] > 0:
             oex_pcts.append(round((b["oex_volume"] / b["volume"]) * 100.0, 2))
         else:
             oex_pcts.append(None)
@@ -380,16 +434,16 @@ def build_candles_with_meta(
     valid_pcts = [p for p in oex_pcts if p is not None]
     global_mean = (sum(valid_pcts) / len(valid_pcts)) if valid_pcts else 0.0
 
-    # Pre-collect tick observations for Time-of-Day seasonality baseline (1m / 1h)
-    tod_records: list[tuple] = []
+    # Index tick observations by minute-of-day for O(N) Time-of-Day baseline (1m / 1h)
+    tod_by_min: dict[int, list[tuple]] = defaultdict(list)
     distinct_tick_dates = set()
     if resolution in ("1m", "1h"):
         for idx, b in enumerate(raw_buckets):
             if b["has_tick_data"] and oex_pcts[idx] is not None:
                 dt_et = datetime.fromtimestamp(int(b["time"]), tz=NY_TZ)
                 distinct_tick_dates.add(dt_et.date())
-                tod_records.append(
-                    (dt_et.date(), dt_et.hour * 60 + dt_et.minute, oex_pcts[idx], float(b["oex_volume"]))
+                tod_by_min[dt_et.hour * 60 + dt_et.minute].append(
+                    (dt_et.date(), oex_pcts[idx], float(b["oex_volume"]))
                 )
     use_tod = len(distinct_tick_dates) >= 3 and resolution in ("1m", "1h")
     tod_hits = 0
@@ -422,7 +476,7 @@ def build_candles_with_meta(
             if use_tod:
                 dt_et = datetime.fromtimestamp(t_sec, tz=NY_TZ)
                 tod_pcts, tod_vols = _tod_prior_samples(
-                    tod_records, dt_et.date(), dt_et.hour * 60 + dt_et.minute, resolution
+                    tod_by_min, dt_et.date(), dt_et.hour * 60 + dt_et.minute, resolution
                 )
 
             if len(tod_pcts) >= 5:

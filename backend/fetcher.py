@@ -160,6 +160,33 @@ class AlpacaFetcher:
         self.fetch_message = ""
         self._probed_prints: set[tuple[str, int]] = set()
 
+    def _mark_probed(self, symbol: str, ts_ns: int) -> None:
+        if len(self._probed_prints) >= 50_000:
+            self._probed_prints.clear()
+        self._probed_prints.add((symbol, ts_ns))
+
+    def _is_trading_day_fresh(self, symbol: str, trading_day: date) -> bool:
+        now_et_date = datetime.now(timezone.utc).astimezone(NY_TZ).date()
+        age_days = (now_et_date - trading_day).days
+        ttl_sec = self.settings.cache_ttl_days * 86400
+        effective_ttl = 300 if age_days <= 0 else (ttl_sec if age_days == 1 else 86400 * 365)
+        close_utc = datetime.combine(trading_day, dt_time(16, 0), tzinfo=NY_TZ).astimezone(timezone.utc)
+        sealed_after_ts = int(close_utc.timestamp()) + (self.settings.delayed_sip_buffer_minutes + 1) * 60
+        return self.cache.is_date_fresh(
+            symbol,
+            trading_day.isoformat(),
+            effective_ttl,
+            include_holidays=True,
+            sealed_after_ts=sealed_after_ts,
+        )
+
+    def needs_latest_day_refresh(self, symbol: str) -> bool:
+        """True when the most recent expected trading session hasn't been fetched or isn't sealed yet."""
+        if not self.is_configured:
+            return False
+        latest_day = recent_weekdays(1)[0]
+        return not self._is_trading_day_fresh(symbol, latest_day)
+
     @property
     def is_configured(self) -> bool:
         return self._client is not None
@@ -304,12 +331,9 @@ class AlpacaFetcher:
     ) -> dict:
         """Stream 1 trading day of SIP trades page-by-page without loading all trades into RAM."""
         day_str = trading_day.isoformat()
-        ttl_sec = self.settings.cache_ttl_days * 86400
         now_et_date = datetime.now(timezone.utc).astimezone(NY_TZ).date()
         age_days = (now_et_date - trading_day).days
-        # Keep historical completed days cached long-term; refresh today's active delayed session after 120s
-        effective_ttl = 120 if age_days <= 0 else (ttl_sec if age_days == 1 else 86400 * 365)
-        if not force and self.cache.is_date_fresh(symbol, day_str, effective_ttl):
+        if not force and self._is_trading_day_fresh(symbol, trading_day):
             return {"date": day_str, "cached": True, "pages": 0, "total_trades": 0, "oex_stored": 0}
 
         bounds = session_bounds_utc(
@@ -424,6 +448,7 @@ class AlpacaFetcher:
                         tape=tape,
                         prev_price=prev_consolidated_price,
                         next_price=None,
+                        trade_id=int(item.get("i") or 0),
                     )
 
                 prev_consolidated_price = price
@@ -480,7 +505,7 @@ class AlpacaFetcher:
             if q is None:
                 missing.append(t)
             else:
-                self._probed_prints.add((symbol, t.ts_ns))
+                self._mark_probed(symbol, t.ts_ns)
 
         if not missing:
             return 0
@@ -559,7 +584,7 @@ class AlpacaFetcher:
                 self.cache.upsert_quotes(symbol, parsed)
             for t in missing:
                 if win_start_ns <= t.ts_ns <= win_end_ns:
-                    self._probed_prints.add((symbol, t.ts_ns))
+                    self._mark_probed(symbol, t.ts_ns)
 
         return api_calls
 

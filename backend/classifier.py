@@ -29,21 +29,27 @@ def estimate_adaptive_stale_ms(
     quotes: list[RawQuote],
     min_stale_ms: float = 500.0,
     max_stale_ms: float = 3000.0,
+    fallback_lags_ms: Optional[list[float]] = None,
 ) -> float:
     """Adapt quote staleness cutoff to each ticker's intra-cluster median NBBO update cadence."""
-    if len(quotes) < 10:
-        return min_stale_ms
     ordered = sorted(quotes, key=lambda q: q.ts_ns)
     gaps_ms: list[float] = []
     for i in range(1, len(ordered)):
         gap = (ordered[i].ts_ns - ordered[i - 1].ts_ns) / 1_000_000.0
         if 0.0 < gap <= 15_000.0:
             gaps_ms.append(gap)
-    if len(gaps_ms) < 8:
-        return min_stale_ms
-    gaps_ms.sort()
-    median_gap = gaps_ms[len(gaps_ms) // 2]
-    return round(min(max_stale_ms, max(min_stale_ms, 2.5 * median_gap)), 1)
+    if len(gaps_ms) >= 8:
+        gaps_ms.sort()
+        median_gap = gaps_ms[len(gaps_ms) // 2]
+        return round(min(max_stale_ms, max(min_stale_ms, 2.5 * median_gap)), 1)
+
+    if fallback_lags_ms:
+        valid_lags = sorted(x for x in fallback_lags_ms if 0.0 < x <= 15_000.0)
+        if valid_lags:
+            median_lag = valid_lags[len(valid_lags) // 2]
+            return round(min(max_stale_ms, max(min_stale_ms, 1.5 * median_lag)), 1)
+
+    return min_stale_ms
 
 
 def _sign(delta: float, eps: float = _EPS) -> int:
