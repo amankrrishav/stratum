@@ -237,10 +237,29 @@ def resolve_effective_notional(
     return round(max(float(min_notional), scaled), 2)
 
 
-def _z_stats(values: list[float]) -> tuple[float, float]:
-    mean = sum(values) / len(values)
-    var = sum((x - mean) ** 2 for x in values) / max(1, len(values) - 1)
-    return mean, max(math.sqrt(var), 1.0)
+def _robust_stats(values: list[float], min_scale: float = 3.0) -> tuple[float, float]:
+    """Outlier-resistant location & scale (Median + 1.4826*MAD) so prior spikes don't blind flags."""
+    ordered = sorted(values)
+    n = len(ordered)
+    median = ordered[n // 2]
+    abs_devs = sorted(abs(x - median) for x in ordered)
+    mad_sigma = 1.4826 * abs_devs[n // 2]
+    return median, max(mad_sigma, min_scale)
+
+
+def _compute_combined_z(
+    oex_pct: float,
+    oex_vol: float,
+    pct_samples: list[float],
+    vol_samples: list[float],
+) -> tuple[float, float]:
+    med_p, scale_p = _robust_stats(pct_samples, min_scale=3.0)
+    med_v, scale_v = _robust_stats(vol_samples, min_scale=500.0)
+    scale_v = max(scale_v, med_v * 0.15)
+    z_pct = (oex_pct - med_p) / scale_p
+    z_vol = (oex_vol - med_v) / scale_v
+    effective_z = max(z_pct, z_vol) if oex_pct >= med_p * 1.15 else z_pct
+    return round(effective_z, 2), round(med_p, 2)
 
 
 def _tod_prior_samples(
@@ -407,24 +426,14 @@ def build_candles_with_meta(
                 )
 
             if len(tod_pcts) >= 5:
-                mean_p, std_p = _z_stats(tod_pcts)
-                mean_v, std_v = _z_stats(tod_vols)
-                z_pct = (oex_pct - mean_p) / std_p
-                z_vol = (oex_vol - mean_v) / std_v
-                effective_z = max(z_pct, z_vol) if oex_pct >= mean_p * 1.15 else z_pct
-                z_score = round(effective_z, 2)
-                baseline = round(mean_p, 2)
-                flagged = (effective_z >= z_threshold) and (large_count >= 1)
+                z_score, baseline = _compute_combined_z(oex_pct, oex_vol, tod_pcts, tod_vols)
+                flagged = (z_score >= z_threshold) and (large_count >= 1)
                 tod_hits += 1
             elif len(pct_history) >= 5:
-                mean_p, std_p = _z_stats(pct_history[-20:])
-                mean_v, std_v = _z_stats(vol_history[-20:])
-                z_pct = (oex_pct - mean_p) / std_p
-                z_vol = (oex_vol - mean_v) / std_v
-                effective_z = max(z_pct, z_vol) if oex_pct >= mean_p * 1.15 else z_pct
-                z_score = round(effective_z, 2)
-                baseline = round(mean_p, 2)
-                flagged = (effective_z >= z_threshold) and (large_count >= 1)
+                z_score, baseline = _compute_combined_z(
+                    oex_pct, oex_vol, pct_history[-20:], vol_history[-20:]
+                )
+                flagged = (z_score >= z_threshold) and (large_count >= 1)
             elif valid_pcts:
                 baseline = round(global_mean, 2)
                 z_score = round((oex_pct - global_mean) / max(1.0, global_mean * 0.25), 2)
