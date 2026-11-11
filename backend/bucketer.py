@@ -18,7 +18,7 @@ from backend.classifier import (
     is_retail_subpenny,
     match_quote_before,
 )
-from backend.config import Settings
+from backend.config import Settings, non_timely_reason
 from backend.models import CandleBucketOut, RawQuote, RawTrade
 
 NY_TZ = ZoneInfo("America/New_York")
@@ -84,6 +84,49 @@ def filter_institutional_prints(
     if size_mode == "and":
         return [p for p in prints if p.size >= min_size and (p.price * p.size) >= min_notional]
     return [p for p in prints if p.size >= min_size or (p.price * p.size) >= min_notional]
+
+
+def select_priority_prints(
+    prints: list[RawTrade],
+    limit: int,
+    exclude_retail_subpenny: bool = True,
+) -> list[RawTrade]:
+    """Select top-notional timely institutional prints for quote enrichment."""
+    eligible = [
+        p
+        for p in prints
+        if non_timely_reason(p.tape, p.conditions) is None
+        and not (exclude_retail_subpenny and is_retail_subpenny(p.price))
+    ]
+    eligible.sort(key=lambda p: p.price * p.size, reverse=True)
+    return eligible[:limit]
+
+
+def _lookback_cal_days(resolution: str, lookback_days: int) -> int:
+    if resolution == "1m":
+        return max(5, min(lookback_days, 15))
+    if resolution == "1h":
+        return max(10, lookback_days)
+    return {
+        "1d": max(45, int(lookback_days * 1.55)),
+        "1w": 380,
+        "1M": 380 * 3,
+        "1Y": 370,
+    }.get(resolution, 60)
+
+
+def cadence_window_bounds_ns(
+    resolution: str,
+    lookback_days: int,
+    anchor_start_ns: int,
+    anchor_end_ns: int,
+) -> tuple[int, int]:
+    """Align /api/trades adaptive staleness window with build_candles_with_meta lookback."""
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+    cal_days = _lookback_cal_days(resolution, lookback_days)
+    win_start_ns = min(anchor_start_ns, (now_sec - cal_days * 86400) * 1_000_000_000)
+    win_end_ns = max(anchor_end_ns, (now_sec + 86400) * 1_000_000_000)
+    return win_start_ns, win_end_ns
 
 
 def _aggregate_minute_rows(rows: list[dict], resolution: str) -> list[dict]:
@@ -357,24 +400,13 @@ def build_candles_with_meta(
     adv_dollars = compute_adv_dollars_20d(cache, symbol)
     effective_notional = resolve_effective_notional(min_notional, adv_dollars, auto_adv=auto_adv)
 
-    if resolution == "1m":
-        start_sec = now_sec - max(5, min(lookback_days, 15)) * 86400
+    cal_days = _lookback_cal_days(resolution, lookback_days)
+    start_sec = now_sec - cal_days * 86400
+    if resolution in ("1m", "1h"):
         m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
         i_rows = cache.get_intraday_bars(symbol, start_sec, now_sec + 86400)
-        raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, "1m")
-    elif resolution == "1h":
-        start_sec = now_sec - max(10, lookback_days) * 86400
-        m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
-        i_rows = cache.get_intraday_bars(symbol, start_sec, now_sec + 86400)
-        raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, "1h")
+        raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, resolution)
     else:
-        cal_days = {
-            "1d": max(45, int(lookback_days * 1.55)),
-            "1w": 380,
-            "1M": 380 * 3,
-            "1Y": 370,
-        }.get(resolution, 60)
-        start_sec = now_sec - cal_days * 86400
         daily = cache.get_daily_bars(symbol, start_sec, now_sec + 86400)
         m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
         tick_daily = _aggregate_minute_rows(m_rows, "1d")
@@ -420,7 +452,9 @@ def build_candles_with_meta(
 
     closes = [b["close"] for b in raw_buckets]
     opens = [b["open"] for b in raw_buckets]
-    bvc_series = compute_bvc_series(closes, opens, window=20)
+    times = [int(b["time"]) for b in raw_buckets]
+    bvc_gap = 3600 if resolution == "1m" else (7200 if resolution == "1h" else None)
+    bvc_series = compute_bvc_series(closes, opens, window=20, times=times, max_gap_sec=bvc_gap)
 
     oex_pcts: list[Optional[float]] = []
     for b in raw_buckets:

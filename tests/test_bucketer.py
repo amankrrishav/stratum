@@ -11,9 +11,11 @@ from backend.bucketer import (
     _merge_intraday_bars_and_ticks,
     build_candles,
     build_candles_with_meta,
+    cadence_window_bounds_ns,
     is_auction_window,
     resolve_effective_notional,
     resolve_effective_stale_ms,
+    select_priority_prints,
 )
 from backend.cache import CacheStore
 from backend.models import RawQuote, RawTrade
@@ -271,5 +273,25 @@ def test_resolve_effective_stale_ms_matches_fallback_trade_lag():
     prints = [RawTrade(ts_ns=2_200_000_000, price=100.1, size=500, exchange="D", conditions=("@",), tape="C")]
     assert resolve_effective_stale_ms(quotes, prints, stale_ms=500.0, auto_stale=True) == 1800.0
     assert resolve_effective_stale_ms(quotes, prints, stale_ms=500.0, auto_stale=False) == 500.0
+
+
+def test_select_priority_prints_orders_by_notional_and_skips_non_timely():
+    prints = [
+        RawTrade(ts_ns=1_000, price=100.0, size=15_000, exchange="D", conditions=("L",), tape="C"),  # late skipped
+        RawTrade(ts_ns=2_000, price=50.0017, size=20_000, exchange="D", conditions=("@",), tape="C"),  # retail skipped
+        RawTrade(ts_ns=3_000, price=100.0, size=1_000, exchange="D", conditions=("@",), tape="C"),   # $100k
+        RawTrade(ts_ns=4_000, price=100.0, size=10_000, exchange="D", conditions=("@",), tape="C"),  # $1M (top)
+    ]
+    top = select_priority_prints(prints, limit=1, exclude_retail_subpenny=True)
+    assert len(top) == 1 and top[0].ts_ns == 4_000
+
+
+def test_cadence_window_bounds_ns_matches_chart_lookback():
+    now_ns = int(datetime.now(tz=NY_TZ).timestamp()) * 1_000_000_000
+    b_start = now_ns - 3600 * 1_000_000_000
+    b_end = now_ns
+    c_start, c_end = cadence_window_bounds_ns("1h", 30, b_start, b_end)
+    assert c_start <= now_ns - 29 * 86400 * 1_000_000_000
+    assert c_end >= b_end
 
 

@@ -14,10 +14,12 @@ from backend.bucketer import (
     VALID_RESOLUTIONS,
     bucket_end_seconds,
     build_candles_with_meta,
+    cadence_window_bounds_ns,
     compute_adv_dollars_20d,
     is_auction_window,
     resolve_effective_notional,
     resolve_effective_stale_ms,
+    select_priority_prints,
 )
 from backend.cache import CacheStore
 from backend.classifier import (
@@ -97,15 +99,17 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         min_size: float,
         eff_notional: float,
         size_mode: str,
+        exclude_retail_subpenny: bool = True,
     ) -> int:
-        """Enrich NBBO quotes for newest flagged buckets matching active block filters."""
+        """Enrich NBBO quotes for newest unresolved flagged buckets matching active block filters."""
         if not fetcher.is_configured:
             return 0
-        flagged = [c for c in candles if c.flagged and c.large_prints > 0]
-        if not flagged:
+        flagged = [c for c in candles if c.flagged and c.large_prints > 0][-12:]
+        unresolved = [c for c in flagged if c.side in (None, "UNKNOWN")]
+        if not unresolved:
             return 0
         calls = 0
-        for bucket in reversed(flagged[-12:]):
+        for bucket in reversed(unresolved):
             b_start_ns = bucket.time * 1_000_000_000
             b_end_ns = bucket_end_seconds(bucket.time, resolution) * 1_000_000_000
             prints = cache.get_oex_prints(
@@ -116,7 +120,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 min_notional=eff_notional,
                 size_mode=size_mode,
             )
-            calls += fetcher.ensure_quotes_for_prints(symbol, prints[:60], max_api_calls=15)
+            priority = select_priority_prints(
+                prints, limit=60, exclude_retail_subpenny=exclude_retail_subpenny
+            )
+            calls += fetcher.ensure_quotes_for_prints(symbol, priority, max_api_calls=15)
         return calls
 
     def _on_bg_complete(sym: str) -> None:
@@ -142,6 +149,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 min_size=active_cfg.default_min_size,
                 eff_notional=meta["effective_min_notional"],
                 size_mode=active_cfg.default_size_mode,
+                exclude_retail_subpenny=active_cfg.default_exclude_retail_subpenny,
             )
 
     @app.get("/api/health")
@@ -267,8 +275,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             suppress_auction=suppress_auction,
         )
 
-        # Auto-enrich flagged buckets on first view if quotes weren't cached yet
-        if fetcher.is_configured and any(c.flagged and c.side == "UNKNOWN" for c in candles):
+        # Auto-enrich unresolved newest flagged buckets on first view if quotes weren't cached yet
+        flagged_tail = [c for c in candles if c.flagged and c.large_prints > 0][-12:]
+        if fetcher.is_configured and any(c.side in (None, "UNKNOWN") for c in flagged_tail):
             used = _enrich_flagged_buckets(
                 sym,
                 resolution,
@@ -276,6 +285,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 min_size=min_size,
                 eff_notional=meta["effective_min_notional"],
                 size_mode=size_mode,
+                exclude_retail_subpenny=exclude_retail_subpenny,
             )
             if used > 0:
                 candles, meta = _build(
@@ -351,6 +361,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         symbol: str = Query(..., min_length=1, max_length=12),
         resolution: Literal["1m", "1h", "1d", "1w", "1M", "1Y"] = "1h",
         bucket_time: int = Query(...),
+        lookback_days: int = Query(default=30, ge=1, le=90),
         min_size: float = Query(default=10_000, ge=0, le=500_000),
         min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
         size_mode: Literal["or", "and"] = "or",
@@ -403,18 +414,23 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
         api_calls_used = 0
         if prints and fetcher.is_configured:
-            # Cap single click quote enrichment so UI stays responsive
-            api_calls_used = fetcher.ensure_quotes_for_prints(sym, prints[:250], max_api_calls=35)
+            # Cap single click quote enrichment to top-notional institutional prints
+            priority_prints = select_priority_prints(
+                prints, limit=250, exclude_retail_subpenny=exclude_retail_subpenny
+            )
+            api_calls_used = fetcher.ensure_quotes_for_prints(sym, priority_prints, max_api_calls=35)
 
         quotes = cache.get_quotes_range(sym, start_ns - 300_000_000_000, end_ns)
         effective_stale_ms = stale_ms
         if auto_stale:
-            cadence_start_ns = start_ns - 15 * 86400 * 1_000_000_000
-            range_quotes = cache.get_quotes_range(sym, cadence_start_ns, end_ns)
+            cadence_start_ns, cadence_end_ns = cadence_window_bounds_ns(
+                resolution, lookback_days, start_ns, end_ns
+            )
+            range_quotes = cache.get_quotes_range(sym, cadence_start_ns, cadence_end_ns)
             range_prints = cache.get_oex_prints(
                 sym,
                 cadence_start_ns,
-                end_ns,
+                cadence_end_ns,
                 min_size=min_size,
                 min_notional=effective_notional,
                 size_mode=size_mode,
@@ -524,6 +540,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/fetch", response_model=FetchResponseOut)
     def trigger_fetch(payload: FetchRequestIn) -> FetchResponseOut:
         sym = payload.symbol.upper().strip()
+        if not sym:
+            raise HTTPException(status_code=400, detail="Invalid symbol")
         if not fetcher.is_configured:
             return FetchResponseOut(
                 symbol=sym,

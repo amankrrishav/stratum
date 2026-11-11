@@ -224,3 +224,132 @@ def test_needs_latest_day_refresh_checks_latest_session_seal(tmp_path: Path):
             )
         assert fetcher.needs_latest_day_refresh("NVDA") is False
 
+
+def test_late_report_and_avg_price_do_not_pollute_adjacent_tick_prices(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "e")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    page = {
+        "trades": {
+            "NVDA": [
+                {"i": 1, "t": "2026-11-09T15:00:01.000000000Z", "p": 141.00, "s": 500, "x": "Q", "c": ["@"], "z": "C"},
+                # Late OEX print at stale price -> stored, but must NOT reset prev_price
+                {"i": 2, "t": "2026-11-09T15:00:02.000000000Z", "p": 95.00, "s": 2000, "x": "D", "c": ["L"], "z": "C"},
+                # Timely OEX print -> must inherit prev_price=141.00 (not 95.00!)
+                {"i": 3, "t": "2026-11-09T15:00:03.000000000Z", "p": 141.05, "s": 2000, "x": "D", "c": ["@"], "z": "C"},
+                # Tape C avg-price VWAP 'W' -> must NOT set pending OEX print's next_price to 90.00!
+                {"i": 4, "t": "2026-11-09T15:00:04.000000000Z", "p": 90.00, "s": 1000, "x": "Q", "c": ["W"], "z": "C"},
+                # Next timely lit print -> sets pending OEX print's next_price = 141.10
+                {"i": 5, "t": "2026-11-09T15:00:05.000000000Z", "p": 141.10, "s": 500, "x": "N", "c": ["@"], "z": "C"},
+            ]
+        },
+        "next_page_token": None,
+    }
+    mock_client = MagicMock()
+    mock_client.get.side_effect = [
+        {"D": "FINRA ADF", "Q": "NASDAQ OMX"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        page,
+    ]
+    fetcher._client = mock_client
+    fetcher.verify_meta_once()
+    fetcher.fetch_trading_day_trades("NVDA", date(2026, 11, 9), force=True)
+
+    prints = cache.get_oex_prints("NVDA", 0, 2**62)
+    assert len(prints) == 2
+    assert prints[0].trade_id == 2 and prints[0].prev_price is None and prints[0].next_price is None
+    assert prints[1].trade_id == 3 and prints[1].prev_price == 141.00 and prints[1].next_price == 141.10
+
+
+def test_quote_pagination_truncation_and_notional_cluster_priority(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "f")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+    fetcher._client = MagicMock()
+
+    # Cluster 1 around 10s..13s gets truncated after 4 quote pages stopping at t=11s -> tail print t=13s stays unprobed
+    t10 = parse_ts_ns("2026-11-09T15:00:10.000000000Z")
+    t13 = parse_ts_ns("2026-11-09T15:00:13.000000000Z")
+    trunc_pages = [
+        {
+            "quotes": {
+                "NVDA": [
+                    {"t": "2026-11-09T15:00:11.000000000Z", "bp": 100.0, "ap": 100.1, "bs": 10, "as": 10}
+                ]
+            },
+            "next_page_token": "more",
+        }
+        for _ in range(4)
+    ]
+    with patch.object(fetcher, "_api_get", side_effect=trunc_pages):
+        calls = fetcher.ensure_quotes_for_prints(
+            "NVDA",
+            [
+                RawTrade(ts_ns=t10, price=100.05, size=5000, exchange="D", conditions=("@",), tape="C"),
+                RawTrade(ts_ns=t13, price=100.05, size=5000, exchange="D", conditions=("@",), tape="C"),
+            ],
+            max_api_calls=10,
+        )
+    assert calls == 4
+    assert fetcher._is_probed("NVDA", t10) is True
+    assert fetcher._is_probed("NVDA", t13) is False
+
+    # Separate clusters under tight max_api_calls=1: highest-notional cluster queried first
+    small_ts = parse_ts_ns("2026-11-09T15:10:00.000000000Z")
+    big_ts = parse_ts_ns("2026-11-09T15:20:00.000000000Z")
+    seen_ends: list[str] = []
+
+    def _cap_mock(path, params):
+        seen_ends.append(params["end"])
+        return {
+            "quotes": {"NVDA": [{"t": "2026-11-09T15:20:00.000000000Z", "bp": 100.0, "ap": 100.1, "bs": 10, "as": 10}]},
+            "next_page_token": None,
+        }
+
+    with patch.object(fetcher, "_api_get", side_effect=_cap_mock):
+        fetcher.ensure_quotes_for_prints(
+            "NVDA",
+            [
+                RawTrade(ts_ns=small_ts, price=100.0, size=100, exchange="D", conditions=("@",), tape="C"),
+                RawTrade(ts_ns=big_ts, price=100.0, size=20_000, exchange="D", conditions=("@",), tape="C"),
+            ],
+            max_api_calls=1,
+        )
+    assert len(seen_ends) == 1 and "15:20:00" in seen_ends[0]
+
+
+def test_today_holiday_after_close_sealed_same_day(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "g")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    class _FixedDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2020, 1, 2, 22, 0, tzinfo=timezone.utc)  # 17:00 ET (past close + 16m)
+            return fixed.astimezone(tz) if tz else fixed
+
+    mock_client = MagicMock()
+    mock_client.get.side_effect = [
+        {"D": "FINRA ADF"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        {"@": "Regular Sale"},
+        {"trades": {"NVDA": []}, "next_page_token": None},
+    ]
+    fetcher._client = mock_client
+    fetcher.verify_meta_once()
+
+    with patch("backend.fetcher.datetime", _FixedDT):
+        fetcher.fetch_trading_day_trades("NVDA", date(2020, 1, 2), force=True)
+
+    with cache._conn() as c:
+        row = c.execute(
+            "SELECT status FROM fetch_log WHERE symbol = 'NVDA' AND trade_date = '2020-01-02'"
+        ).fetchone()
+    assert row is not None and row["status"] == "holiday_or_empty"
+
+

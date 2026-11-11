@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable, Optional
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -61,6 +62,19 @@ AVG_PRICE_CONDITIONS_BY_TAPE: dict[str, frozenset[str]] = {
     "C": frozenset({"W"}),
     "": frozenset({"W"}),
 }
+
+
+def non_timely_reason(tape: str, conditions: Iterable[str]) -> Optional[str]:
+    """Return 'LATE_REPORT' or 'AVG_PRICE' if conditions mark a delayed/non-timely SIP print."""
+    tape_key = tape if tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
+    late_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key]
+    avg_codes = AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
+    conds = tuple(conditions)
+    if any(c in late_codes for c in conds):
+        return "LATE_REPORT"
+    if any(c in avg_codes for c in conds):
+        return "AVG_PRICE"
+    return None
 
 # Condition F (Intermarket Sweep Order) indicates an aggressive taker sweep (Tier 2B).
 ISO_CONDITION_CODE = "F"

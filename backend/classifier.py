@@ -6,11 +6,7 @@ from bisect import bisect_right
 import math
 from typing import Iterable, Optional
 
-from backend.config import (
-    AVG_PRICE_CONDITIONS_BY_TAPE,
-    ISO_CONDITION_CODE,
-    LATE_REPORT_CONDITIONS_BY_TAPE,
-)
+from backend.config import ISO_CONDITION_CODE, non_timely_reason
 from backend.models import ClassifiedPrint, RawQuote, RawTrade
 
 
@@ -122,17 +118,10 @@ def classify_print(
     """Classify a single print using Lee-Ready, EMO, spread-relative confidence, staleness, and ISO boost."""
     is_iso = ISO_CONDITION_CODE in trade.conditions
     is_retail = is_retail_subpenny(trade.price)
-    tape_key = trade.tape if trade.tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
-    late_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key]
-    avg_codes = AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
-
-    if any(c in late_codes for c in trade.conditions):
+    nt_reason = non_timely_reason(trade.tape, trade.conditions)
+    if nt_reason is not None:
         return _unknown_print(
-            trade, "LATE_REPORT", is_iso=is_iso, is_late=True, is_retail=is_retail
-        )
-    if any(c in avg_codes for c in trade.conditions):
-        return _unknown_print(
-            trade, "AVG_PRICE", is_iso=is_iso, is_late=True, is_retail=is_retail
+            trade, nt_reason, is_iso=is_iso, is_late=True, is_retail=is_retail
         )
 
     if quote is None:
@@ -317,15 +306,25 @@ def cluster_prints(
     return clusters
 
 
-def compute_bvc_series(closes: list[float], opens: list[float], window: int = 20) -> list[Optional[float]]:
+def compute_bvc_series(
+    closes: list[float],
+    opens: list[float],
+    window: int = 20,
+    times: Optional[list[int]] = None,
+    max_gap_sec: Optional[int] = None,
+) -> list[Optional[float]]:
     """Tier 1/2C: Bulk Volume Classification buy fraction Φ(ΔP / σ) per bucket."""
     n = len(closes)
     if n == 0:
         return []
     dps: list[float] = []
     for i in range(n):
-        if i == 0:
-            dps.append(closes[0] - opens[0])
+        if i == 0 or (
+            times is not None
+            and max_gap_sec is not None
+            and (times[i] - times[i - 1]) > max_gap_sec
+        ):
+            dps.append(closes[i] - opens[i])
         else:
             dps.append(closes[i] - closes[i - 1])
 

@@ -225,3 +225,11 @@ def test_adaptive_stale_ms_uses_fallback_lags_when_few_quotes():
     assert stale == 1800.0
 
 
+def test_bvc_series_resets_across_overnight_gap():
+    opens = [100.0, 100.2, 100.4, 100.6, 115.0]
+    closes = [100.2, 100.4, 100.6, 100.8, 114.0]  # gap up overnight, then red intraday bar (-1.0)
+    times = [0, 60, 120, 180, 60_000]
+    bvc_gap = compute_bvc_series(closes, opens, window=20, times=times, max_gap_sec=3600)
+    assert bvc_gap[-1] is not None and bvc_gap[-1] < 0.5
+
+

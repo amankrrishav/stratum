@@ -82,3 +82,10 @@ def test_search_us_listed_ranking_and_fallback(tmp_path: Path):
 
     r_name = client.get("/api/search?q=palantir").json()["results"]
     assert len(r_name) == 1 and r_name[0]["symbol"] == "PLTR" and r_name[0]["exchange"] == "NYSE"
+
+
+def test_fetch_rejects_blank_or_oversized_symbol(tmp_path: Path):
+    client = _client(tmp_path)
+    assert client.post("/api/fetch", json={"symbol": ""}).status_code == 422
+    assert client.post("/api/fetch", json={"symbol": "   "}).status_code == 400
+    assert client.post("/api/fetch", json={"symbol": "TOOLONGSYMBOL1"}).status_code == 422

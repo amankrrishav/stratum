@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Callable, Iterable, Optional
 from zoneinfo import ZoneInfo
@@ -20,14 +20,13 @@ from alpaca.trading.requests import GetAssetsRequest
 
 from backend.cache import CacheStore
 from backend.config import (
-    AVG_PRICE_CONDITIONS_BY_TAPE,
     BASE_EXCLUDED_CONDITIONS,
     DEFAULT_TICKERS,
     ISO_CONDITION_CODE,
-    LATE_REPORT_CONDITIONS_BY_TAPE,
     OFF_EXCHANGE_CODE,
     Settings,
     VERIFIED_EXCHANGES,
+    non_timely_reason,
 )
 from backend.models import RawQuote, RawTrade
 
@@ -158,12 +157,26 @@ class AlpacaFetcher:
         self.fetch_in_progress = False
         self.fetch_symbol = ""
         self.fetch_message = ""
-        self._probed_prints: set[tuple[str, int]] = set()
+        self._probed_prints: OrderedDict[tuple[str, int], None] = OrderedDict()
+        self._probed_lock = threading.Lock()
+
+    def _is_probed(self, symbol: str, ts_ns: int) -> bool:
+        key = (symbol, ts_ns)
+        with self._probed_lock:
+            if key not in self._probed_prints:
+                return False
+            self._probed_prints.move_to_end(key)
+            return True
 
     def _mark_probed(self, symbol: str, ts_ns: int) -> None:
-        if len(self._probed_prints) >= 50_000:
-            self._probed_prints.clear()
-        self._probed_prints.add((symbol, ts_ns))
+        key = (symbol, ts_ns)
+        with self._probed_lock:
+            if key in self._probed_prints:
+                self._probed_prints.move_to_end(key)
+                return
+            if len(self._probed_prints) >= 50_000:
+                self._probed_prints.popitem(last=False)
+            self._probed_prints[key] = None
 
     def _is_trading_day_fresh(self, symbol: str, trading_day: date) -> bool:
         now_et_date = datetime.now(timezone.utc).astimezone(NY_TZ).date()
@@ -377,8 +390,12 @@ class AlpacaFetcher:
             pages += 1
             raw_list = (resp.get("trades") or {}).get(symbol) or []
             if not raw_list and pages == 1:
-                # Market holiday or no prints; record empty ok only for past days
-                if age_days >= 1:
+                # Market holiday or no prints; seal once past close + buffer even if checked same day
+                sealed_at = (
+                    datetime.combine(trading_day, dt_time(16, 0), tzinfo=NY_TZ).astimezone(timezone.utc)
+                    + timedelta(minutes=self.settings.delayed_sip_buffer_minutes)
+                )
+                if age_days >= 1 or datetime.now(timezone.utc) >= sealed_at:
                     self.cache.log_fetch(symbol, day_str, 1, 0, 0, status="holiday_or_empty")
                 return {"date": day_str, "cached": False, "pages": 1, "total_trades": 0, "oex_stored": 0}
 
@@ -395,9 +412,10 @@ class AlpacaFetcher:
                 exch = item.get("x") or ""
                 ts_ns = parse_ts_ns(item["t"])
                 total_trades += 1
+                timely = non_timely_reason(tape, conds) is None
 
-                # Complete pending OEX print's next_price using this consolidated print
-                if pending_oex is not None:
+                # Only timely consolidated prints may advance prev/next prices for tick attribution
+                if timely and pending_oex is not None:
                     pending_oex.next_price = price
                     page_oex_buffer.append(pending_oex)
                     pending_oex = None
@@ -439,19 +457,24 @@ class AlpacaFetcher:
                     size >= self.settings.store_min_shares
                     or (price * size) >= self.settings.store_min_notional
                 ):
-                    pending_oex = RawTrade(
+                    rt = RawTrade(
                         ts_ns=ts_ns,
                         price=price,
                         size=size,
                         exchange=exch,
                         conditions=conds,
                         tape=tape,
-                        prev_price=prev_consolidated_price,
+                        prev_price=prev_consolidated_price if timely else None,
                         next_price=None,
                         trade_id=int(item.get("i") or 0),
                     )
+                    if timely:
+                        pending_oex = rt
+                    else:
+                        page_oex_buffer.append(rt)
 
-                prev_consolidated_price = price
+                if timely:
+                    prev_consolidated_price = price
 
             if page_oex_buffer:
                 oex_stored += self.cache.insert_oex_prints(symbol, page_oex_buffer)
@@ -495,11 +518,9 @@ class AlpacaFetcher:
         lookback_check_ns = 5_000_000_000
         missing: list[RawTrade] = []
         for t in prints:
-            tape_key = t.tape if t.tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
-            skip_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key] | AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
-            if any(c in skip_codes for c in t.conditions):
+            if non_timely_reason(t.tape, t.conditions) is not None:
                 continue
-            if (symbol, t.ts_ns) in self._probed_prints:
+            if self._is_probed(symbol, t.ts_ns):
                 continue
             q = self.cache.get_latest_quote_before(symbol, t.ts_ns, lookback_check_ns)
             if q is None:
@@ -510,23 +531,28 @@ class AlpacaFetcher:
         if not missing:
             return 0
 
-        # Prioritize highest-notional prints when capping API calls for responsiveness
+        # Cluster close prints (<= 3s gap, <= 5s span), then enrich highest-notional clusters first
         missing.sort(key=lambda t: t.ts_ns)
-        # Cluster prints within 3 seconds of each other into single quote window requests
-        clusters: list[tuple[int, int]] = []
+        clusters: list[tuple[int, int, float]] = []
         c_start = missing[0].ts_ns
         c_end = missing[0].ts_ns
+        c_max_notional = missing[0].price * missing[0].size
         for t in missing[1:]:
-            if t.ts_ns - c_end <= 3_000_000_000:
+            t_notional = t.price * t.size
+            if (t.ts_ns - c_end) <= 3_000_000_000 and (t.ts_ns - c_start) <= 5_000_000_000:
                 c_end = t.ts_ns
+                if t_notional > c_max_notional:
+                    c_max_notional = t_notional
             else:
-                clusters.append((c_start, c_end))
+                clusters.append((c_start, c_end, c_max_notional))
                 c_start = t.ts_ns
                 c_end = t.ts_ns
-        clusters.append((c_start, c_end))
+                c_max_notional = t_notional
+        clusters.append((c_start, c_end, c_max_notional))
+        clusters.sort(key=lambda item: item[2], reverse=True)
 
         api_calls = 0
-        for win_start_ns, win_end_ns in clusters:
+        for win_start_ns, win_end_ns, _ in clusters:
             if api_calls >= max_api_calls:
                 break
             q_start_ns = win_start_ns - 2_000_000_000
@@ -554,8 +580,11 @@ class AlpacaFetcher:
                 if not q_token:
                     break
 
+            truncated = bool(q_token)
+            fallback_ran = False
             if not raw_quotes and api_calls < max_api_calls:
                 # Fallback: grab most recent quote up to 5 minutes prior (marks STALE accurately)
+                fallback_ran = True
                 fb_params = {
                     "symbols": symbol,
                     "start": ns_to_rfc3339(win_start_ns - 300_000_000_000),
@@ -582,9 +611,17 @@ class AlpacaFetcher:
             ]
             if parsed:
                 self.cache.upsert_quotes(symbol, parsed)
-            for t in missing:
-                if win_start_ns <= t.ts_ns <= win_end_ns:
-                    self._mark_probed(symbol, t.ts_ns)
+            if not truncated:
+                if raw_quotes or fallback_ran:
+                    for t in missing:
+                        if win_start_ns <= t.ts_ns <= win_end_ns:
+                            self._mark_probed(symbol, t.ts_ns)
+            elif parsed:
+                # Pagination stopped early: only mark prints covered up to last fetched quote ts
+                max_q_ts = max(q.ts_ns for q in parsed)
+                for t in missing:
+                    if win_start_ns <= t.ts_ns <= min(win_end_ns, max_q_ts):
+                        self._mark_probed(symbol, t.ts_ns)
 
         return api_calls
 

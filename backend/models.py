@@ -178,7 +178,7 @@ class StatusOut(BaseModel):
 
 
 class FetchRequestIn(BaseModel):
-    symbol: str
+    symbol: str = Field(..., min_length=1, max_length=12)
     days: int = Field(default=1, ge=1, le=30)
     force: bool = False
 
