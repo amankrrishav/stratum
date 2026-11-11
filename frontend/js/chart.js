@@ -335,13 +335,20 @@ export class DualChartManager {
     const flaggedZones = this.candles.filter((c) => c.flagged);
     this.overlay.setZones(flaggedZones, selectedTime);
 
-    this.candleChart.timeScale().fitContent();
-    this.oexChart.timeScale().fitContent();
+    this.resetView();
 
     return meanBaseline;
+  }
+
+  resetView() {
+    this.candleChart.priceScale('right').applyOptions({ autoScale: true });
+    this.oexChart.priceScale('right').applyOptions({ autoScale: true });
+    this.candleChart.timeScale().fitContent();
+    this.oexChart.timeScale().fitContent();
   }
 
   clearSelection() {
     this.overlay.setSelectedTime(null);
   }
 }
+

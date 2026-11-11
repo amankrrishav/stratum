@@ -298,10 +298,13 @@ function wireControls() {
   });
 
   document.addEventListener('keydown', (e) => {
+    const tag = e.target && e.target.tagName;
     if (e.key === 'Escape') {
       detailPane.close();
       settingsPanel.close();
       charts.clearSelection();
+    } else if ((e.key === 'r' || e.key === 'R') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
+      charts.resetView();
     }
   });
 
@@ -314,6 +317,7 @@ function wireControls() {
     });
   });
 
+  document.getElementById('reset-zoom-btn').addEventListener('click', () => charts.resetView());
   fetchPastBtn.addEventListener('click', () => runBackfill(5));
 }
 
