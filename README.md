@@ -1,6 +1,6 @@
 # Dark Pool (Off-Exchange) Detector
 
-Local and free-tier US equities off-exchange (`FINRA ADF`, exchange code `D`) print detector with rule-based trade side classification (Lee-Ready + EMO + BVC). Zero ML, zero price prediction, zero paid APIs.
+Local and free-tier US equities off-exchange (`FINRA ADF`, exchange code `D`) print detector with rule-based trade side classification (Lee-Ready + EMO + BVC).
 
 ## Data Source & Constraints
 - **Feed:** Alpaca Market Data v2 (`feed=delayed_sip`, 15-minute delayed consolidated SIP, 200 req/min free tier).
