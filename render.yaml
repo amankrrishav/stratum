@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: darkpool-detector-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ALPACA_API_KEY
+        sync: false
+      - key: ALPACA_SECRET_KEY
+        sync: false
+      - key: ALPACA_FEED
+        value: delayed_sip
+      - key: CORS_ORIGINS
+        value: https://amankrrishav.github.io,http://localhost:8000,http://127.0.0.1:8000
