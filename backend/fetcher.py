@@ -6,9 +6,12 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Callable, Iterable, Optional
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
@@ -33,6 +36,76 @@ from backend.models import RawQuote, RawTrade
 logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
 US_LISTED_EXCHANGES: frozenset[str] = frozenset({"NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "TXSE"})
+
+MACRO_BENCHMARKS: tuple[dict[str, str], ...] = (
+    {"id": "SPX", "label": "S&P 500", "symbol": "^GSPC", "proxy_symbol": "SPY", "unit": ""},
+    {"id": "NDX", "label": "NASDAQ 100", "symbol": "^NDX", "proxy_symbol": "QQQ", "unit": ""},
+    {"id": "RUT", "label": "RUSSELL 2000", "symbol": "^RUT", "proxy_symbol": "IWM", "unit": ""},
+    {"id": "VIX", "label": "VIX", "symbol": "^VIX", "proxy_symbol": "VIXY", "unit": ""},
+    {"id": "US10Y", "label": "US 10Y", "symbol": "^TNX", "proxy_symbol": "IEF", "unit": "%"},
+)
+
+
+def parse_yahoo_macro_quote(spec: dict[str, str], payload: dict) -> Optional[dict]:
+    """Extract latest price and true 1-session prior close from Yahoo v8 5d chart JSON."""
+    results = (payload.get("chart") or {}).get("result") or []
+    if not results:
+        return None
+    res = results[0]
+    meta = res.get("meta") or {}
+    raw_price = meta.get("regularMarketPrice")
+    if raw_price is None:
+        return None
+    price = float(raw_price)
+
+    timestamps = res.get("timestamp") or []
+    closes_raw = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    pairs = [
+        (int(ts), float(c))
+        for ts, c in zip(timestamps, closes_raw)
+        if ts is not None and c is not None
+    ]
+
+    prev_close: Optional[float] = None
+    tz_name = meta.get("exchangeTimezoneName") or "America/New_York"
+    try:
+        exch_tz = ZoneInfo(tz_name)
+    except Exception:
+        exch_tz = NY_TZ
+    mkt_ts = meta.get("regularMarketTime")
+    if pairs:
+        if mkt_ts is not None:
+            mkt_date = datetime.fromtimestamp(int(mkt_ts), tz=exch_tz).date()
+            last_bar_date = datetime.fromtimestamp(pairs[-1][0], tz=exch_tz).date()
+            if last_bar_date == mkt_date:
+                prev_close = pairs[-2][1] if len(pairs) >= 2 else None
+            elif last_bar_date < mkt_date:
+                prev_close = pairs[-1][1]
+        elif len(pairs) >= 2:
+            prev_close = pairs[-2][1]
+
+    if prev_close is None:
+        fallback_prev = meta.get("previousClose") or meta.get("chartPreviousClose")
+        prev_close = float(fallback_prev) if fallback_prev is not None else None
+
+    change = round(price - prev_close, 4) if prev_close is not None else None
+    change_pct = (
+        round(((price - prev_close) / prev_close) * 100.0, 2)
+        if prev_close is not None and abs(prev_close) > 1e-9
+        else None
+    )
+    return {
+        "id": spec["id"],
+        "label": spec["label"],
+        "symbol": spec["symbol"],
+        "proxy_symbol": spec["proxy_symbol"],
+        "price": round(price, 4 if spec["unit"] == "%" else 2),
+        "prev_close": round(prev_close, 4) if prev_close is not None else None,
+        "change": change,
+        "change_pct": change_pct,
+        "unit": spec["unit"],
+        "as_of": int(mkt_ts) if mkt_ts is not None else int(time.time()),
+    }
 
 
 def parse_ts_ns(value: str | datetime) -> int:
@@ -159,6 +232,8 @@ class AlpacaFetcher:
         self.fetch_message = ""
         self._probed_prints: OrderedDict[tuple[str, int], None] = OrderedDict()
         self._probed_lock = threading.Lock()
+        self._macro_lock = threading.Lock()
+        self._macro_cache: Optional[tuple[float, dict]] = None
 
     def _is_probed(self, symbol: str, ts_ns: int) -> bool:
         key = (symbol, ts_ns)
@@ -764,3 +839,80 @@ class AlpacaFetcher:
             for s in DEFAULT_TICKERS
             if q_up in s
         ][:limit]
+
+    # ── Macro Index Benchmarks (zero Alpaca quota) ─────────────────────────────
+
+    def get_macro_benchmarks(self, ttl_seconds: int = 60) -> dict:
+        """Fetch live S&P 500, NASDAQ 100, Russell 2000, VIX, and US 10Y benchmarks with cache fallback."""
+        now_mono = time.monotonic()
+        with self._macro_lock:
+            if self._macro_cache and (now_mono - self._macro_cache[0]) < ttl_seconds:
+                return self._macro_cache[1]
+
+        fetched: dict[str, dict] = {}
+        headers = {"User-Agent": "Mozilla/5.0"}
+
+        def _fetch_one(client: httpx.Client, spec: dict[str, str]) -> Optional[dict]:
+            try:
+                resp = client.get(
+                    f"https://query1.finance.yahoo.com/v8/finance/chart/{spec['symbol']}",
+                    params={"range": "5d", "interval": "1d"},
+                )
+                if resp.status_code == 200:
+                    return parse_yahoo_macro_quote(spec, resp.json())
+            except Exception as exc:
+                logger.debug("Macro quote fetch failed for %s: %s", spec["symbol"], exc)
+            return None
+
+        try:
+            with httpx.Client(timeout=4.5, headers=headers) as client:
+                with ThreadPoolExecutor(max_workers=len(MACRO_BENCHMARKS)) as pool:
+                    for item in pool.map(lambda s: _fetch_one(client, s), MACRO_BENCHMARKS):
+                        if item is not None:
+                            fetched[item["id"]] = item
+        except Exception as exc:
+            logger.warning("Macro benchmark batch fetch failed: %s", exc)
+
+        persisted = self.cache.get_meta("macro_snapshot", max_age_sec=86400 * 30) or {}
+        persisted_by_id = {x["id"]: x for x in (persisted.get("items") or []) if "id" in x}
+
+        items: list[dict] = []
+        for spec in MACRO_BENCHMARKS:
+            mid = spec["id"]
+            if mid in fetched:
+                items.append(fetched[mid])
+            elif mid in persisted_by_id:
+                items.append(persisted_by_id[mid])
+            else:
+                items.append(
+                    {
+                        "id": spec["id"],
+                        "label": spec["label"],
+                        "symbol": spec["symbol"],
+                        "proxy_symbol": spec["proxy_symbol"],
+                        "price": None,
+                        "prev_close": None,
+                        "change": None,
+                        "change_pct": None,
+                        "unit": spec["unit"],
+                        "as_of": None,
+                    }
+                )
+
+        if fetched:
+            source = "live"
+            updated_at = int(time.time())
+            payload = {"items": items, "source": source, "updated_at": updated_at}
+            self.cache.set_meta("macro_snapshot", payload)
+        elif persisted_by_id:
+            source = "cached"
+            updated_at = int(persisted.get("updated_at") or time.time())
+            payload = {"items": items, "source": source, "updated_at": updated_at}
+        else:
+            source = "unavailable"
+            updated_at = int(time.time())
+            payload = {"items": items, "source": source, "updated_at": updated_at}
+
+        with self._macro_lock:
+            self._macro_cache = (time.monotonic(), payload)
+        return payload

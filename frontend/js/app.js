@@ -8,6 +8,7 @@ import {
 } from './api.js';
 import { DualChartManager } from './chart.js';
 import { DetailPane } from './detail.js';
+import { MacroStrip } from './macro.js';
 import { SettingsPanel } from './settings.js';
 import { StatusBar } from './statusbar.js';
 
@@ -29,6 +30,7 @@ const state = {
 };
 
 const statusbar = new StatusBar();
+const macroStrip = new MacroStrip((proxySym) => selectTicker(proxySym));
 const loadingBanner = document.getElementById('loading-banner');
 const emptyMsg = document.getElementById('empty-chart-msg');
 const xhairEl = document.getElementById('xhair-readout');
@@ -309,6 +311,7 @@ function selectTicker(sym) {
   if (!clean) return;
   state.symbol = clean;
   tickerInput.value = clean;
+  macroStrip.setActiveSymbol(clean);
   loadTickerData();
 }
 
@@ -387,12 +390,15 @@ function wireControls() {
 
 async function init() {
   wireControls();
+  macroStrip.setActiveSymbol(state.symbol);
+  macroStrip.start();
   try {
     const defs = await fetchDefaults();
     if (Array.isArray(defs.tickers) && defs.tickers.length) {
       state.tickers = defs.tickers;
       state.symbol = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
       tickerInput.value = state.symbol;
+      macroStrip.setActiveSymbol(state.symbol);
     }
   } catch (_) {
     // Fallback to hardcoded defaults if defaults endpoint temporarily unreachable

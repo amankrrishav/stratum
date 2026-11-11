@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -89,3 +90,45 @@ def test_fetch_rejects_blank_or_oversized_symbol(tmp_path: Path):
     assert client.post("/api/fetch", json={"symbol": ""}).status_code == 422
     assert client.post("/api/fetch", json={"symbol": "   "}).status_code == 400
     assert client.post("/api/fetch", json={"symbol": "TOOLONGSYMBOL1"}).status_code == 422
+
+
+def test_macro_endpoint_returns_benchmarks(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    mock_payload = {
+        "items": [
+            {
+                "id": "SPX",
+                "label": "S&P 500",
+                "symbol": "^GSPC",
+                "proxy_symbol": "SPY",
+                "price": 7628.74,
+                "prev_close": 7520.93,
+                "change": 107.81,
+                "change_pct": 1.43,
+                "unit": "",
+                "as_of": 1794407400,
+            },
+            {
+                "id": "US10Y",
+                "label": "US 10Y",
+                "symbol": "^TNX",
+                "proxy_symbol": "IEF",
+                "price": 4.998,
+                "prev_close": 4.983,
+                "change": 0.015,
+                "change_pct": 0.30,
+                "unit": "%",
+                "as_of": 1794403200,
+            },
+        ],
+        "source": "live",
+        "updated_at": 1794407500,
+    }
+    with patch.object(app.state.fetcher, "get_macro_benchmarks", return_value=mock_payload):
+        res = client.get("/api/macro")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["source"] == "live"
+    assert [x["id"] for x in body["items"]] == ["SPX", "US10Y"]
+

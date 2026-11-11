@@ -36,6 +36,7 @@ from backend.models import (
     ClusterProgramOut,
     FetchRequestIn,
     FetchResponseOut,
+    MacroResponseOut,
     StatusOut,
 )
 
@@ -198,6 +199,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             "finra_label": table.get(OFF_EXCHANGE_CODE, "UNKNOWN"),
             "exchanges": table,
         }
+
+    @app.get("/api/macro", response_model=MacroResponseOut)
+    def get_macro() -> dict:
+        return fetcher.get_macro_benchmarks()
 
     @app.get("/api/candles", response_model=CandlesResponseOut)
     def get_candles(

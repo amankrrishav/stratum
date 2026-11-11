@@ -9,7 +9,14 @@ from unittest.mock import MagicMock, patch
 
 from backend.cache import CacheStore
 from backend.config import Settings
-from backend.fetcher import NY_TZ, AlpacaFetcher, parse_ts_ns, session_bounds_utc
+from backend.fetcher import (
+    MACRO_BENCHMARKS,
+    NY_TZ,
+    AlpacaFetcher,
+    parse_ts_ns,
+    parse_yahoo_macro_quote,
+    session_bounds_utc,
+)
 from backend.models import RawTrade
 
 
@@ -351,5 +358,55 @@ def test_today_holiday_after_close_sealed_same_day(tmp_path: Path):
             "SELECT status FROM fetch_log WHERE symbol = 'NVDA' AND trade_date = '2020-01-02'"
         ).fetchone()
     assert row is not None and row["status"] == "holiday_or_empty"
+
+
+def test_parse_yahoo_macro_quote_and_offline_fallback(tmp_path: Path):
+    # Verify true 1-day prior close is used instead of 5d chartPreviousClose
+    t_prev = int(datetime(2026, 11, 10, 14, 30, tzinfo=NY_TZ).timestamp())
+    t_cur = int(datetime(2026, 11, 11, 14, 30, tzinfo=NY_TZ).timestamp())
+    sample = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {
+                        "regularMarketPrice": 4.998,
+                        "regularMarketTime": t_cur,
+                        "exchangeTimezoneName": "America/Chicago",
+                        "chartPreviousClose": 4.837,
+                    },
+                    "timestamp": [t_prev, t_cur],
+                    "indicators": {"quote": [{"close": [4.983, 4.998]}]},
+                }
+            ]
+        }
+    }
+    tnx_spec = [s for s in MACRO_BENCHMARKS if s["id"] == "US10Y"][0]
+    parsed = parse_yahoo_macro_quote(tnx_spec, sample)
+    assert parsed is not None
+    assert parsed["price"] == 4.998
+    assert parsed["prev_close"] == 4.983
+    assert parsed["change"] == 0.015
+    assert parsed["unit"] == "%"
+
+    cfg = Settings(alpaca_api_key="", alpaca_secret_key="", cache_dir=tmp_path / "m")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    fake_resp = MagicMock(status_code=200)
+    fake_resp.json.return_value = sample
+    with patch("backend.fetcher.httpx.Client") as cli_cls:
+        cli_cls.return_value.__enter__.return_value.get.return_value = fake_resp
+        live = fetcher.get_macro_benchmarks(ttl_seconds=60)
+    assert live["source"] == "live"
+    assert len(live["items"]) == 5
+
+    # Invalidate RAM cache and simulate network outage -> falls back to persisted SQLite snapshot
+    fetcher._macro_cache = None
+    with patch("backend.fetcher.httpx.Client") as cli_cls:
+        cli_cls.return_value.__enter__.return_value.get.side_effect = RuntimeError("offline")
+        cached = fetcher.get_macro_benchmarks(ttl_seconds=60)
+    assert cached["source"] == "cached"
+    assert cached["items"][4]["price"] == 4.998
+
 
 

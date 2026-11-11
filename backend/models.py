@@ -192,3 +192,23 @@ class FetchResponseOut(BaseModel):
     mode: str
     message: str
 
+
+class MacroQuoteOut(BaseModel):
+    id: str
+    label: str
+    symbol: str
+    proxy_symbol: str
+    price: Optional[float] = None
+    prev_close: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    unit: str = ""
+    as_of: Optional[int] = None
+
+
+class MacroResponseOut(BaseModel):
+    items: list[MacroQuoteOut]
+    source: Literal["live", "cached", "unavailable"] = "live"
+    updated_at: int
+
+
