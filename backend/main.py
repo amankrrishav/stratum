@@ -70,8 +70,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             auto_adv=active_cfg.default_auto_adv,
         )
         calls = 0
-        # Cap initial enrichment budget so UI remains fast
-        for bucket in flagged[:8]:
+        # Prioritize newest flagged buckets first so recent sessions enrich immediately
+        for bucket in reversed(flagged[-12:]):
             b_start_ns = bucket.time * 1_000_000_000
             b_end_ns = bucket_end_seconds(bucket.time, resolution) * 1_000_000_000
             prints = cache.get_oex_prints(
