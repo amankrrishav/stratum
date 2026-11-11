@@ -18,6 +18,9 @@ const state = {
   tickers: [...DEFAULT_TICKERS],
   candles: [],
   selectedTime: null,
+  requestSeq: 0,
+  pollTimer: null,
+  pollTicks: 0,
 };
 
 const statusbar = new StatusBar();
@@ -100,22 +103,68 @@ function renderXhair(b) {
   `;
 }
 
-async function loadTickerData() {
-  loadingBanner.classList.add('visible');
-  loadingBanner.textContent = `Loading ${state.symbol} (${state.resolution})…`;
+function stopPolling() {
+  if (state.pollTimer) {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function scheduleBackgroundPoll(symbol) {
+  stopPolling();
+  state.pollTicks = 0;
+
+  const tick = async () => {
+    if (state.symbol !== symbol) return;
+    try {
+      const st = await fetchStatus(symbol);
+      statusbar.updateStatus(st);
+      state.pollTicks += 1;
+
+      if (st.fetch_in_progress) {
+        loadingBanner.classList.add('visible');
+        loadingBanner.textContent = st.fetch_message || `Streaming ${symbol} SIP trades…`;
+        if (state.pollTicks % 3 === 0) {
+          await loadTickerData({ quiet: true, autoFetch: false });
+        }
+        state.pollTimer = setTimeout(tick, 1500);
+      } else {
+        loadingBanner.classList.remove('visible');
+        await loadTickerData({ quiet: true, autoFetch: false });
+      }
+    } catch (_) {
+      stopPolling();
+    }
+  };
+
+  state.pollTimer = setTimeout(tick, 1500);
+}
+
+async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
+  const reqId = ++state.requestSeq;
+  if (!quiet) {
+    titleEl.textContent = `${state.symbol} · ${state.resolution} · LOADING`;
+    loadingBanner.classList.add('visible');
+    loadingBanner.textContent = `Loading ${state.symbol} (${state.resolution})…`;
+  }
 
   try {
     const data = await fetchCandles({
       symbol: state.symbol,
       resolution: state.resolution,
+      auto_fetch: autoFetch,
       ...settingsPanel.state,
     });
+    if (reqId !== state.requestSeq) return;
+
     state.candles = data.candles || [];
-    state.selectedTime = null;
-    detailPane.close();
+    if (!quiet) {
+      state.selectedTime = null;
+      detailPane.close();
+    }
 
     emptyMsg.classList.toggle('visible', state.candles.length === 0);
-    const meanBaseline = charts.setData(state.candles, state.resolution, null);
+    const meanBaseline = charts.setData(state.candles, state.resolution, state.selectedTime);
     baselineHintEl.textContent = meanBaseline != null ? `AVG OEX: ${meanBaseline.toFixed(1)}%` : 'AVG OEX: —';
 
     const modeLabel = data.mode === 'demo_sample' ? 'DEMO SAMPLE' : data.feed.toUpperCase();
@@ -126,10 +175,19 @@ async function loadTickerData() {
     renderXhair(null);
 
     const st = await fetchStatus(state.symbol);
+    if (reqId !== state.requestSeq) return;
     statusbar.updateStatus(st);
+
+    if (st.fetch_in_progress) {
+      loadingBanner.classList.add('visible');
+      loadingBanner.textContent = st.fetch_message || `Streaming ${state.symbol} SIP trades…`;
+      if (!quiet) scheduleBackgroundPoll(state.symbol);
+    } else if (!quiet) {
+      loadingBanner.classList.remove('visible');
+    }
   } catch (err) {
+    if (reqId !== state.requestSeq) return;
     statusbar.setError(`Failed to load ${state.symbol}: ${err.message}`);
-  } finally {
     loadingBanner.classList.remove('visible');
   }
 }
@@ -162,16 +220,16 @@ async function openBucketDetail(bucket) {
 async function runBackfill(days) {
   fetchPastBtn.disabled = true;
   loadingBanner.classList.add('visible');
-  loadingBanner.textContent = `Streaming ${days}d SIP trades for ${state.symbol}…`;
+  loadingBanner.textContent = `Starting ${days}d SIP stream for ${state.symbol}…`;
   try {
     const res = await triggerBackfill(state.symbol, days, false);
     statusbar.setMode(res.mode, res.message);
-    await loadTickerData();
+    scheduleBackgroundPoll(state.symbol);
   } catch (err) {
     statusbar.setError(`Backfill error: ${err.message}`);
+    loadingBanner.classList.remove('visible');
   } finally {
     fetchPastBtn.disabled = false;
-    loadingBanner.classList.remove('visible');
   }
 }
 
@@ -275,3 +333,4 @@ async function init() {
 }
 
 init();
+

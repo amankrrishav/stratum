@@ -26,6 +26,17 @@ CREATE TABLE IF NOT EXISTS daily_bars (
     PRIMARY KEY (symbol, ts)
 );
 
+CREATE TABLE IF NOT EXISTS intraday_bars (
+    symbol      TEXT NOT NULL,
+    ts_min      INTEGER NOT NULL,
+    open        REAL NOT NULL,
+    high        REAL NOT NULL,
+    low         REAL NOT NULL,
+    close       REAL NOT NULL,
+    volume      REAL NOT NULL,
+    PRIMARY KEY (symbol, ts_min)
+);
+
 CREATE TABLE IF NOT EXISTS minute_buckets (
     symbol      TEXT NOT NULL,
     ts_min      INTEGER NOT NULL,
@@ -182,6 +193,52 @@ class CacheStore:
                 FROM daily_bars
                 WHERE symbol = ? AND ts >= ? AND ts <= ?
                 ORDER BY ts ASC
+                """,
+                (symbol, start_ts, end_ts),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ── Intraday price bars (fast fallback before tick stream completes) ───────
+
+    def upsert_intraday_bars(self, symbol: str, bars: Iterable[dict]) -> int:
+        rows = [
+            (
+                symbol,
+                int(b["ts_min"]),
+                float(b["open"]),
+                float(b["high"]),
+                float(b["low"]),
+                float(b["close"]),
+                float(b["volume"]),
+            )
+            for b in bars
+        ]
+        if not rows:
+            return 0
+        with self._conn() as conn:
+            conn.executemany(
+                """
+                INSERT INTO intraday_bars (symbol, ts_min, open, high, low, close, volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, ts_min) DO UPDATE SET
+                    open = excluded.open,
+                    high = excluded.high,
+                    low = excluded.low,
+                    close = excluded.close,
+                    volume = excluded.volume
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def get_intraday_bars(self, symbol: str, start_ts: int, end_ts: int) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT ts_min, open, high, low, close, volume
+                FROM intraday_bars
+                WHERE symbol = ? AND ts_min >= ? AND ts_min < ?
+                ORDER BY ts_min ASC
                 """,
                 (symbol, start_ts, end_ts),
             ).fetchall()
@@ -490,3 +547,4 @@ class CacheStore:
                 "DELETE FROM oex_prints WHERE symbol = ? AND ts_ns >= ? AND ts_ns < ?",
                 (symbol, start_ts_s * 1_000_000_000, end_ts_s * 1_000_000_000),
             )
+

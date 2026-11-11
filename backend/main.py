@@ -72,6 +72,24 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             calls += fetcher.ensure_quotes_for_prints(symbol, prints[:60], max_api_calls=15)
         return calls
 
+    def _on_bg_complete(sym: str) -> None:
+        for res in ("1m", "1h"):
+            c_list = build_candles(
+                cache=cache,
+                symbol=sym,
+                resolution=res,
+                lookback_days=active_cfg.default_lookback_days,
+                z_threshold=active_cfg.default_z_threshold,
+                fallback_mult=active_cfg.default_fallback_mult,
+                min_size=active_cfg.default_min_size,
+                min_notional=active_cfg.default_min_notional,
+                size_mode=active_cfg.default_size_mode,
+                stale_ms=active_cfg.default_stale_ms,
+                suppress_auction=active_cfg.default_suppress_auction,
+                cluster_window_sec=active_cfg.default_cluster_window_sec,
+            )
+            _enrich_flagged_buckets(sym, res, c_list)
+
     @app.get("/api/health")
     def health() -> dict:
         return {
@@ -126,12 +144,22 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         cached_dates = cache.get_cached_dates(sym)
         warning: Optional[str] = None
 
-        if not cached_dates and fetcher.is_configured and auto_fetch:
+        if fetcher.is_configured and auto_fetch:
+            stats = cache.get_symbol_stats(sym)
             try:
-                fetcher.fetch_recent_days(sym, days=1, force=False)
-                cached_dates = cache.get_cached_dates(sym)
+                if stats["daily_bars_count"] == 0:
+                    fetcher.fetch_daily_bars(sym, calendar_days=1100)
+                if resolution in ("1m", "1h") and stats["minute_buckets_count"] == 0:
+                    # Fast 1-call intraday bar seed (<0.4s) so chart renders immediately
+                    if not cache.get_intraday_bars(sym, 0, 2**50):
+                        fetcher.fetch_intraday_bars(sym, calendar_days=7)
             except Exception as exc:
-                warning = f"Alpaca fetch failed: {exc}"
+                warning = f"Alpaca bar seed failed: {exc}"
+
+            if not cached_dates:
+                fetcher.start_background_fetch(sym, days=1, force=False, on_complete=_on_bg_complete)
+                if not warning:
+                    warning = f"Streaming {sym} delayed SIP trades in background..."
 
         if not cached_dates and not fetcher.is_configured:
             demo = generate_demo_candles(
@@ -378,27 +406,23 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 mode="demo_sample",
                 message="Alpaca keys not configured in .env; running in offline demo mode.",
             )
-        try:
-            res = fetcher.fetch_recent_days(sym, days=payload.days, force=payload.force)
-            # Pre-enrich quotes for flagged 1h buckets
-            candles_1h = build_candles(
-                cache=cache,
-                symbol=sym,
-                resolution="1h",
-                lookback_days=max(10, payload.days),
-            )
-            _enrich_flagged_buckets(sym, "1h", candles_1h)
-            return FetchResponseOut(
-                symbol=sym,
-                dates_fetched=res["dates_fetched"],
-                trades_processed=res["trades_processed"],
-                oex_prints_stored=res["oex_prints_stored"],
-                api_calls_used=fetcher.limiter.used_last_minute(),
-                mode="live_delayed_sip",
-                message=f"Cached {len(res['dates_fetched'])} trading day(s) for {sym}.",
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Alpaca fetch failed: {exc}") from exc
+        started = fetcher.start_background_fetch(
+            sym, days=payload.days, force=payload.force, on_complete=_on_bg_complete
+        )
+        msg = (
+            f"Streaming {payload.days} trading day(s) of {sym} in background..."
+            if started
+            else f"Fetch already running for {sym}."
+        )
+        return FetchResponseOut(
+            symbol=sym,
+            dates_fetched=cache.get_cached_dates(sym),
+            trades_processed=0,
+            oex_prints_stored=0,
+            api_calls_used=fetcher.limiter.used_last_minute(),
+            mode="live_delayed_sip",
+            message=msg,
+        )
 
     @app.get("/api/status", response_model=StatusOut)
     def get_status(symbol: str = Query(default="NVDA", min_length=1, max_length=12)) -> StatusOut:
@@ -429,3 +453,4 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
 
 app = create_app()
+

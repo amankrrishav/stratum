@@ -145,6 +145,8 @@ class AlpacaFetcher:
                 secret_key=settings.alpaca_secret_key,
             )
         self._fetch_lock = threading.Lock()
+        self._active_bg: set[str] = set()
+        self._bg_lock = threading.Lock()
         self.fetch_in_progress = False
         self.fetch_message = ""
         self._probed_prints: set[tuple[str, int]] = set()
@@ -212,7 +214,7 @@ class AlpacaFetcher:
 
     # ── Daily Bars (fast long-range OHLCV for 1d/1w/1M/1Y) ─────────────────────
 
-    def fetch_daily_bars(self, symbol: str, calendar_days: int = 380) -> int:
+    def fetch_daily_bars(self, symbol: str, calendar_days: int = 1100) -> int:
         if not self.is_configured or self._client is None:
             return 0
         now_utc = datetime.now(timezone.utc)
@@ -244,6 +246,43 @@ class AlpacaFetcher:
             for b in raw_bars
         ]
         return self.cache.upsert_daily_bars(symbol, formatted)
+
+    def fetch_intraday_bars(self, symbol: str, calendar_days: int = 7) -> int:
+        """Fast 1-call intraday 1m price bar seed so charts render in <0.5s while ticks stream."""
+        if not self.is_configured or self._client is None:
+            return 0
+        now_utc = datetime.now(timezone.utc)
+        end_utc = now_utc - timedelta(minutes=self.settings.delayed_sip_buffer_minutes)
+        start_utc = end_utc - timedelta(days=calendar_days)
+
+        self.limiter.acquire()
+        req = StockBarsRequest(
+            symbol_or_symbols=symbol,
+            start=start_utc,
+            end=end_utc,
+            timeframe=TimeFrame.Minute,
+            adjustment=Adjustment.SPLIT,
+            feed=DataFeed(self.rest_feed),
+        )
+        bar_set = self._client.get_stock_bars(req)
+        raw_bars = bar_set.data.get(symbol, [])
+        formatted = []
+        for b in raw_bars:
+            dt_et = b.timestamp.astimezone(NY_TZ)
+            mins = dt_et.hour * 60 + dt_et.minute
+            if 9 * 60 + 30 <= mins < 16 * 60:
+                ts_sec = int(b.timestamp.timestamp())
+                formatted.append(
+                    {
+                        "ts_min": ts_sec - (ts_sec % 60),
+                        "open": float(b.open),
+                        "high": float(b.high),
+                        "low": float(b.low),
+                        "close": float(b.close),
+                        "volume": float(b.volume),
+                    }
+                )
+        return self.cache.upsert_intraday_bars(symbol, formatted)
 
     # ── Streaming Day Trade Ingestion ──────────────────────────────────────────
 
@@ -383,8 +422,11 @@ class AlpacaFetcher:
             if page_oex_buffer:
                 oex_stored += self.cache.insert_oex_prints(symbol, page_oex_buffer)
 
-            if progress_cb and pages % 5 == 0:
-                progress_cb(f"Fetching {symbol} {day_str}: {total_trades:,} trades ({pages} pages)")
+            if pages % 5 == 0:
+                if minute_aggs:
+                    self.cache.upsert_minute_buckets(symbol, minute_aggs.values())
+                if progress_cb:
+                    progress_cb(f"Streaming {symbol} {day_str}: {total_trades:,} trades ({pages} pages)")
 
             page_token = resp.get("next_page_token")
             if not page_token:
@@ -506,7 +548,8 @@ class AlpacaFetcher:
             self.fetch_message = f"Fetching {symbol}..."
             try:
                 self.verify_meta_once()
-                self.fetch_daily_bars(symbol, calendar_days=380)
+                self.fetch_daily_bars(symbol, calendar_days=1100)
+                self.fetch_intraday_bars(symbol, calendar_days=7)
 
                 candidates = recent_weekdays(days + 6)
                 fetched_dates: list[str] = []
@@ -537,6 +580,37 @@ class AlpacaFetcher:
             finally:
                 self.fetch_in_progress = False
                 self.fetch_message = ""
+
+    def start_background_fetch(
+        self,
+        symbol: str,
+        days: int = 1,
+        force: bool = False,
+        on_complete: Optional[Callable[[str], None]] = None,
+    ) -> bool:
+        """Launch non-blocking background fetch if not already queued for `symbol`."""
+        sym = symbol.upper().strip()
+        if not self.is_configured:
+            return False
+        with self._bg_lock:
+            if sym in self._active_bg:
+                return False
+            self._active_bg.add(sym)
+
+        def _worker() -> None:
+            try:
+                self.fetch_recent_days(sym, days=days, force=force)
+                if on_complete:
+                    on_complete(sym)
+            except Exception as exc:
+                logger.exception("Background fetch failed for %s: %s", sym, exc)
+                self.fetch_message = f"Fetch error ({sym}): {exc}"
+            finally:
+                with self._bg_lock:
+                    self._active_bg.discard(sym)
+
+        threading.Thread(target=_worker, daemon=True, name=f"fetch-{sym}").start()
+        return True
 
     def verify_meta_once(self) -> None:
         self.get_exchange_table()

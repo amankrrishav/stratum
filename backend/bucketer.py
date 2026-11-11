@@ -176,6 +176,43 @@ def _merge_daily_and_tick_bars(
     return [merged[k] for k in sorted(merged)]
 
 
+def _merge_intraday_bars_and_ticks(
+    intraday_rows: list[dict],
+    tick_rows: list[dict],
+    resolution: str,
+) -> list[dict]:
+    """Merge fast intraday price bars (has_tick_data=False) with streamed minute_buckets (has_tick_data=True)."""
+    base_map: dict[int, dict] = {}
+    for r in intraday_rows:
+        ts_min = int(r["ts_min"])
+        k = ts_min if resolution == "1m" else _bucket_key(ts_min, resolution)
+        g = base_map.get(k)
+        if g is None:
+            base_map[k] = {
+                "time": k,
+                "open": float(r["open"]),
+                "high": float(r["high"]),
+                "low": float(r["low"]),
+                "close": float(r["close"]),
+                "volume": float(r["volume"]),
+                "oex_volume": 0.0,
+                "notional": float(r["volume"]) * float(r["close"]),
+                "has_tick_data": False,
+            }
+        else:
+            g["high"] = max(g["high"], float(r["high"]))
+            g["low"] = min(g["low"], float(r["low"]))
+            g["close"] = float(r["close"])
+            g["volume"] += float(r["volume"])
+            g["notional"] += float(r["volume"]) * float(r["close"])
+
+    tick_buckets = _aggregate_minute_rows(tick_rows, resolution)
+    for tb in tick_buckets:
+        base_map[int(tb["time"])] = tb
+
+    return [base_map[k] for k in sorted(base_map)]
+
+
 def build_candles(
     cache: CacheStore,
     symbol: str,
@@ -198,11 +235,13 @@ def build_candles(
         # Last 5 calendar days of 1m bars so chart stays snappy
         start_sec = now_sec - max(5, min(lookback_days, 10)) * 86400
         m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
-        raw_buckets = _aggregate_minute_rows(m_rows, "1m")
+        i_rows = cache.get_intraday_bars(symbol, start_sec, now_sec + 86400)
+        raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, "1m")
     elif resolution == "1h":
         start_sec = now_sec - max(10, lookback_days) * 86400
         m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
-        raw_buckets = _aggregate_minute_rows(m_rows, "1h")
+        i_rows = cache.get_intraday_bars(symbol, start_sec, now_sec + 86400)
+        raw_buckets = _merge_intraday_bars_and_ticks(i_rows, m_rows, "1h")
     else:
         cal_days = {
             "1d": max(45, int(lookback_days * 1.55)),
