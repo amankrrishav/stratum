@@ -153,6 +153,13 @@ class AlpacaFetcher:
     def is_configured(self) -> bool:
         return self._client is not None
 
+    @property
+    def rest_feed(self) -> str:
+        """Historical REST v2 /stocks/{bars,trades,quotes} expects 'sip' (with 16m delay clamp for free tier)."""
+        if self.settings.alpaca_feed == DataFeed.DELAYED_SIP.value:
+            return DataFeed.SIP.value
+        return self.settings.alpaca_feed
+
     def _api_get(self, path: str, params: dict) -> dict:
         if self._client is None:
             raise RuntimeError("Alpaca API credentials are not configured.")
@@ -219,7 +226,7 @@ class AlpacaFetcher:
             end=end_utc,
             timeframe=TimeFrame.Day,
             adjustment=Adjustment.SPLIT,
-            feed=DataFeed(self.settings.alpaca_feed),
+            feed=DataFeed(self.rest_feed),
         )
         bar_set = self._client.get_stock_bars(req)
         raw_bars = bar_set.data.get(symbol, [])
@@ -250,9 +257,10 @@ class AlpacaFetcher:
         """Stream 1 trading day of SIP trades page-by-page without loading all trades into RAM."""
         day_str = trading_day.isoformat()
         ttl_sec = self.settings.cache_ttl_days * 86400
-        # Keep historical (>1d old) cached indefinitely unless forced
-        age_days = (date.today() - trading_day).days
-        effective_ttl = ttl_sec if age_days <= 1 else 86400 * 365
+        now_et_date = datetime.now(timezone.utc).astimezone(NY_TZ).date()
+        age_days = (now_et_date - trading_day).days
+        # Keep historical completed days cached long-term; refresh today's active delayed session after 120s
+        effective_ttl = 120 if age_days <= 0 else (ttl_sec if age_days == 1 else 86400 * 365)
         if not force and self.cache.is_date_fresh(symbol, day_str, effective_ttl):
             return {"date": day_str, "cached": True, "pages": 0, "total_trades": 0, "oex_stored": 0}
 
@@ -285,7 +293,7 @@ class AlpacaFetcher:
             "end": end_utc.isoformat(),
             "limit": 10_000,
             "sort": "asc",
-            "feed": self.settings.alpaca_feed,
+            "feed": self.rest_feed,
         }
 
         while True:
@@ -448,7 +456,7 @@ class AlpacaFetcher:
                 "end": ns_to_rfc3339(win_end_ns),
                 "limit": 10_000,
                 "sort": "asc",
-                "feed": self.settings.alpaca_feed,
+                "feed": self.rest_feed,
             }
             resp = self._api_get("/stocks/quotes", params)
             api_calls += 1
@@ -462,7 +470,7 @@ class AlpacaFetcher:
                     "end": ns_to_rfc3339(win_end_ns),
                     "limit": 1,
                     "sort": "desc",
-                    "feed": self.settings.alpaca_feed,
+                    "feed": self.rest_feed,
                 }
                 fb_resp = self._api_get("/stocks/quotes", fb_params)
                 api_calls += 1
