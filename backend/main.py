@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -101,6 +102,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/api/defaults")
     def get_defaults() -> dict:
+        if fetcher.is_configured and not cache.assets_fresh():
+            threading.Thread(target=fetcher.sync_us_listed_assets, daemon=True, name="sync-assets").start()
         return {
             "tickers": DEFAULT_TICKERS,
             "off_exchange_code": OFF_EXCHANGE_CODE,
@@ -114,6 +117,14 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 "suppress_auction": active_cfg.default_suppress_auction,
             },
         }
+
+    @app.get("/api/search")
+    def search_tickers(
+        q: str = Query(default="", max_length=40),
+        limit: int = Query(default=15, ge=1, le=30),
+    ) -> dict:
+        results = fetcher.search_us_tickers(q, limit=limit)
+        return {"query": q, "results": results}
 
     @app.get("/api/exchanges")
     def get_exchanges() -> dict:

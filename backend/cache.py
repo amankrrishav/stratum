@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS meta_cache (
     payload    TEXT NOT NULL,
     fetched_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS assets (
+    symbol     TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    exchange   TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_name ON assets(name);
 """
 
 
@@ -547,4 +555,67 @@ class CacheStore:
                 "DELETE FROM oex_prints WHERE symbol = ? AND ts_ns >= ? AND ts_ns < ?",
                 (symbol, start_ts_s * 1_000_000_000, end_ts_s * 1_000_000_000),
             )
+
+    # ── US-listed Equity Directory ─────────────────────────────────────────────
+
+    def replace_assets(self, items: Iterable[tuple[str, str, str]]) -> int:
+        now = int(time.time())
+        rows = [(sym.upper(), name.strip(), exch.upper(), now) for sym, name, exch in items if sym]
+        if not rows:
+            return 0
+        with self._conn() as conn:
+            conn.execute("DELETE FROM assets")
+            conn.executemany(
+                "INSERT OR REPLACE INTO assets (symbol, name, exchange, updated_at) VALUES (?, ?, ?, ?)",
+                rows,
+            )
+        return len(rows)
+
+    def assets_fresh(self, max_age_sec: int = 86400 * 7) -> bool:
+        now = int(time.time())
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt, MAX(updated_at) AS ts FROM assets").fetchone()
+        if not row or int(row["cnt"]) == 0 or row["ts"] is None:
+            return False
+        return (now - int(row["ts"])) <= max_age_sec
+
+    def search_assets(self, query: str, limit: int = 15) -> list[dict]:
+        q = query.strip().upper()
+        if not q:
+            return []
+        like_sub = f"%{q}%"
+        like_pre = f"{q}%"
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT symbol, name, exchange
+                FROM assets
+                WHERE symbol LIKE ? OR UPPER(name) LIKE ?
+                ORDER BY
+                    CASE
+                        WHEN symbol = ? THEN 0
+                        WHEN symbol LIKE ? THEN 1
+                        WHEN symbol LIKE ? THEN 2
+                        ELSE 3
+                    END,
+                    LENGTH(symbol) ASC,
+                    symbol ASC
+                LIMIT ?
+                """,
+                (like_sub, like_sub, q, like_pre, like_sub, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_assets_by_symbols(self, symbols: list[str]) -> list[dict]:
+        if not symbols:
+            return []
+        placeholders = ",".join("?" for _ in symbols)
+        upper = [s.upper() for s in symbols]
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT symbol, name, exchange FROM assets WHERE symbol IN ({placeholders})",
+                upper,
+            ).fetchall()
+        by_sym = {r["symbol"]: dict(r) for r in rows}
+        return [by_sym[s] if s in by_sym else {"symbol": s, "name": "", "exchange": "US"} for s in upper]
 

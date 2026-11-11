@@ -41,12 +41,12 @@
 }
 
 .ticker-wrap input {
-  width: 72px;
-  font-size: 14px;
+  width: 112px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--tp);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
 }
 
 .ticker-wrap input::placeholder {
@@ -65,7 +65,9 @@
   position: absolute;
   top: 30px;
   left: -1px;
-  width: 140px;
+  width: 340px;
+  max-height: 320px;
+  overflow-y: auto;
   background: var(--s1);
   border: 1px solid var(--border);
   z-index: 50;
@@ -77,8 +79,10 @@
 }
 
 .ticker-option {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 64px 1fr 56px;
+  gap: 8px;
+  align-items: center;
   width: 100%;
   padding: 6px 10px;
   font-size: 12px;
@@ -87,10 +91,33 @@
   text-align: left;
 }
 
+.ticker-option .sym {
+  color: var(--tp);
+  font-weight: 600;
+}
+
+.ticker-option .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ts);
+}
+
+.ticker-option .exch {
+  font-size: 10px;
+  color: var(--tt);
+  text-align: right;
+}
+
 .ticker-option:hover,
 .ticker-option.selected {
   background: var(--s2);
   color: var(--tp);
+}
+
+.ticker-option.selected .sym {
+  color: var(--accent);
 }
 
 .tf-tabs {

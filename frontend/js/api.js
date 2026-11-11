@@ -29,6 +29,10 @@ export function fetchDefaults() {
   return request('/api/defaults');
 }
 
+export function searchTickers(query = '', limit = 15) {
+  return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+}
+
 export function fetchCandles(params) {
   const qs = new URLSearchParams({
     symbol: params.symbol,

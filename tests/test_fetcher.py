@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from backend.cache import CacheStore
 from backend.config import Settings
@@ -84,3 +84,33 @@ def test_streaming_pagination_captures_prev_next_and_excludes_conditions(tmp_pat
     assert len(m_rows) == 1
     assert m_rows[0]["total_vol"] == 12900.0
     assert m_rows[0]["oex_vol"] == 12000.0
+
+
+def test_sync_us_listed_assets_excludes_otc_and_untradable(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKtest", alpaca_secret_key="sec", cache_dir=tmp_path / "a")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    def _asset(sym: str, name: str, exch: str, tradable: bool = True):
+        a = MagicMock()
+        a.symbol = sym
+        a.name = name
+        a.exchange = exch
+        a.tradable = tradable
+        return a
+
+    mock_assets = [
+        _asset("NVDA", "NVIDIA Corporation", "NASDAQ", True),
+        _asset("ASPU", "Aspen Group Inc", "OTC", True),
+        _asset("DEAD", "Delisted Co", "NYSE", False),
+        _asset("SPY", "SPDR S&P 500 ETF Trust", "ARCA", True),
+    ]
+    with patch("backend.fetcher.TradingClient") as tc_cls:
+        tc_cls.return_value.get_all_assets.return_value = mock_assets
+        stored = fetcher.sync_us_listed_assets(force=True)
+
+    assert stored == 2
+    assert cache.search_assets("ASPU") == []
+    assert cache.search_assets("DEAD") == []
+    res = cache.search_assets("nvidia")
+    assert len(res) == 1 and res[0]["symbol"] == "NVDA" and res[0]["exchange"] == "NASDAQ"

@@ -61,3 +61,24 @@ def test_demo_candles_and_bucket_detail(tmp_path: Path):
     d_body = detail.json()
     assert len(d_body["trades"]) > 0
     assert d_body["side"] in ("BUY", "SELL", "MIXED", "UNKNOWN")
+
+
+def test_search_us_listed_ranking_and_fallback(tmp_path: Path):
+    client = _client(tmp_path)
+    # Seed asset cache directly via app.state.cache
+    app = client.app  # type: ignore[attr-defined]
+    app.state.cache.replace_assets(
+        [
+            ("AAPL", "Apple Inc.", "NASDAQ"),
+            ("AAOI", "Applied Optoelectronics Inc.", "NASDAQ"),
+            ("APP", "AppLovin Corporation", "NASDAQ"),
+            ("PLTR", "Palantir Technologies Inc.", "NYSE"),
+        ]
+    )
+
+    r_sym = client.get("/api/search?q=app").json()["results"]
+    assert r_sym[0]["symbol"] == "APP"  # exact match ranks first
+    assert any(x["symbol"] == "AAPL" for x in r_sym)  # name match included
+
+    r_name = client.get("/api/search?q=palantir").json()["results"]
+    assert len(r_name) == 1 and r_name[0]["symbol"] == "PLTR" and r_name[0]["exchange"] == "NYSE"

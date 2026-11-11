@@ -14,10 +14,14 @@ from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
+from alpaca.trading.client import TradingClient
+from alpaca.trading.enums import AssetClass, AssetStatus
+from alpaca.trading.requests import GetAssetsRequest
 
 from backend.cache import CacheStore
 from backend.config import (
     BASE_EXCLUDED_CONDITIONS,
+    DEFAULT_TICKERS,
     ISO_CONDITION_CODE,
     OFF_EXCHANGE_CODE,
     Settings,
@@ -27,6 +31,7 @@ from backend.models import RawQuote, RawTrade
 
 logger = logging.getLogger(__name__)
 NY_TZ = ZoneInfo("America/New_York")
+US_LISTED_EXCHANGES: frozenset[str] = frozenset({"NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "TXSE"})
 
 
 def parse_ts_ns(value: str | datetime) -> int:
@@ -145,6 +150,7 @@ class AlpacaFetcher:
                 secret_key=settings.alpaca_secret_key,
             )
         self._fetch_lock = threading.Lock()
+        self._assets_lock = threading.Lock()
         self._active_bg: set[str] = set()
         self._bg_lock = threading.Lock()
         self.fetch_in_progress = False
@@ -618,3 +624,63 @@ class AlpacaFetcher:
     def verify_meta_once(self) -> None:
         self.get_exchange_table()
         self.get_excluded_conditions_by_tape()
+
+    # ── Universal US-Listed Ticker Directory ───────────────────────────────────
+
+    def sync_us_listed_assets(self, force: bool = False) -> int:
+        """Fetch active exchange-listed US equities (excludes OTC) and cache for 7 days."""
+        if not self.is_configured:
+            return 0
+        if not force and self.cache.assets_fresh():
+            return 0
+        with self._assets_lock:
+            if not force and self.cache.assets_fresh():
+                return 0
+            is_paper = self.settings.alpaca_api_key.startswith("PK")
+            for paper_flag in (is_paper, not is_paper):
+                try:
+                    tc = TradingClient(
+                        self.settings.alpaca_api_key,
+                        self.settings.alpaca_secret_key,
+                        paper=paper_flag,
+                    )
+                    self.limiter.acquire()
+                    assets = tc.get_all_assets(
+                        GetAssetsRequest(
+                            status=AssetStatus.ACTIVE,
+                            asset_class=AssetClass.US_EQUITY,
+                        )
+                    )
+                    listed: list[tuple[str, str, str]] = []
+                    for a in assets:
+                        exch = str(a.exchange.value if hasattr(a.exchange, "value") else a.exchange).upper()
+                        if exch not in US_LISTED_EXCHANGES:
+                            continue
+                        if not a.tradable:
+                            continue
+                        listed.append((a.symbol, a.name or a.symbol, exch))
+                    return self.cache.replace_assets(listed)
+                except Exception as exc:
+                    logger.warning("Asset sync failed (paper=%s): %s", paper_flag, exc)
+        return 0
+
+    def search_us_tickers(self, query: str, limit: int = 15) -> list[dict]:
+        """Search exchange-listed US tickers by symbol or company name."""
+        if self.is_configured and not self.cache.assets_fresh():
+            self.sync_us_listed_assets()
+
+        q = query.strip()
+        if not q:
+            if self.cache.assets_fresh():
+                return self.cache.get_assets_by_symbols(DEFAULT_TICKERS)
+            return [{"symbol": s, "name": "", "exchange": "US"} for s in DEFAULT_TICKERS]
+
+        if self.cache.assets_fresh():
+            return self.cache.search_assets(q, limit=limit)
+
+        q_up = q.upper()
+        return [
+            {"symbol": s, "name": "", "exchange": "US"}
+            for s in DEFAULT_TICKERS
+            if q_up in s
+        ][:limit]

@@ -3,6 +3,7 @@ import {
   fetchCandles,
   fetchDefaults,
   fetchStatus,
+  searchTickers,
   triggerBackfill,
 } from './api.js';
 import { DualChartManager } from './chart.js';
@@ -19,6 +20,10 @@ const state = {
   candles: [],
   selectedTime: null,
   requestSeq: 0,
+  searchSeq: 0,
+  searchTimer: null,
+  searchResults: [],
+  activeDropdownIdx: -1,
   pollTimer: null,
   pollTicks: 0,
 };
@@ -233,26 +238,63 @@ async function runBackfill(days) {
   }
 }
 
-function renderDropdown(filter = '') {
-  const f = filter.trim().toUpperCase();
-  const list = f ? state.tickers.filter((t) => t.includes(f)) : state.tickers;
-  if (!list.length) {
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderDropdownItems(results) {
+  state.searchResults = results || [];
+  state.activeDropdownIdx = results.length ? 0 : -1;
+
+  if (!state.searchResults.length) {
     dropdownEl.classList.remove('open');
     return;
   }
-  dropdownEl.innerHTML = list.map((sym) => `
-    <button type="button" class="ticker-option ${sym === state.symbol ? 'selected' : ''}" data-sym="${sym}">
-      <span>${sym}</span>
-      <span style="color:var(--tt)">US</span>
+
+  dropdownEl.innerHTML = state.searchResults.map((item, idx) => `
+    <button type="button" class="ticker-option ${idx === state.activeDropdownIdx ? 'selected' : ''}" data-sym="${escapeHtml(item.symbol)}" data-idx="${idx}">
+      <span class="sym">${escapeHtml(item.symbol)}</span>
+      <span class="name" title="${escapeHtml(item.name)}">${escapeHtml(item.name || 'US Equity')}</span>
+      <span class="exch">${escapeHtml(item.exchange || 'US')}</span>
     </button>
   `).join('');
   dropdownEl.classList.add('open');
+
   dropdownEl.querySelectorAll('.ticker-option').forEach((btn) => {
     btn.addEventListener('click', () => {
       selectTicker(btn.dataset.sym);
       dropdownEl.classList.remove('open');
     });
   });
+}
+
+async function queryDropdown(filter = '') {
+  const seq = ++state.searchSeq;
+  try {
+    const res = await searchTickers(filter, 15);
+    if (seq !== state.searchSeq) return;
+    renderDropdownItems(res.results || []);
+  } catch (_) {
+    if (seq !== state.searchSeq) return;
+    const f = filter.trim().toUpperCase();
+    const fallback = (f ? state.tickers.filter((t) => t.includes(f)) : state.tickers)
+      .map((s) => ({ symbol: s, name: '', exchange: 'US' }));
+    renderDropdownItems(fallback);
+  }
+}
+
+function moveDropdownSelection(delta) {
+  if (!dropdownEl.classList.contains('open') || !state.searchResults.length) return;
+  const n = state.searchResults.length;
+  state.activeDropdownIdx = (state.activeDropdownIdx + delta + n) % n;
+  dropdownEl.querySelectorAll('.ticker-option').forEach((btn, idx) => {
+    btn.classList.toggle('selected', idx === state.activeDropdownIdx);
+  });
+  const activeEl = dropdownEl.querySelector('.ticker-option.selected');
+  if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
 }
 
 function selectTicker(sym) {
@@ -266,17 +308,32 @@ function selectTicker(sym) {
 function wireControls() {
   tickerInput.addEventListener('focus', () => {
     tickerInput.select();
-    renderDropdown('');
+    queryDropdown('');
   });
 
   tickerInput.addEventListener('input', () => {
-    renderDropdown(tickerInput.value);
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    const val = tickerInput.value;
+    state.searchTimer = setTimeout(() => queryDropdown(val), 110);
   });
 
   tickerInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveDropdownSelection(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveDropdownSelection(-1);
+    } else if (e.key === 'Enter') {
+      const picked = dropdownEl.classList.contains('open') && state.activeDropdownIdx >= 0
+        ? state.searchResults[state.activeDropdownIdx]
+        : null;
       dropdownEl.classList.remove('open');
-      selectTicker(tickerInput.value);
+      if (picked && tickerInput.value.trim().toUpperCase() !== picked.symbol) {
+        selectTicker(picked.symbol);
+      } else {
+        selectTicker(tickerInput.value);
+      }
     } else if (e.key === 'Escape') {
       dropdownEl.classList.remove('open');
       tickerInput.value = state.symbol;
@@ -287,7 +344,7 @@ function wireControls() {
     if (dropdownEl.classList.contains('open')) {
       dropdownEl.classList.remove('open');
     } else {
-      renderDropdown('');
+      queryDropdown('');
     }
   });
 
