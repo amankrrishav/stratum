@@ -148,6 +148,7 @@ class AlpacaFetcher:
         self._active_bg: set[str] = set()
         self._bg_lock = threading.Lock()
         self.fetch_in_progress = False
+        self.fetch_symbol = ""
         self.fetch_message = ""
         self._probed_prints: set[tuple[str, int]] = set()
 
@@ -545,6 +546,7 @@ class AlpacaFetcher:
         symbol = symbol.upper().strip()
         with self._fetch_lock:
             self.fetch_in_progress = True
+            self.fetch_symbol = symbol
             self.fetch_message = f"Fetching {symbol}..."
             try:
                 self.verify_meta_once()
@@ -579,6 +581,7 @@ class AlpacaFetcher:
                 }
             finally:
                 self.fetch_in_progress = False
+                self.fetch_symbol = ""
                 self.fetch_message = ""
 
     def start_background_fetch(

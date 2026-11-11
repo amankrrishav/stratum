@@ -81,8 +81,8 @@ class Settings:
     delayed_sip_buffer_minutes: int = 16
 
     # Storage pre-filter for individual FINRA 'D' prints (minute_buckets always aggregates 100% of volume)
-    store_min_shares: int = 200
-    store_min_notional: float = 15_000.0
+    store_min_shares: int = 1_000
+    store_min_notional: float = 50_000.0
 
     # Detection & classifier defaults (all 3 tiers)
     default_z_threshold: float = 2.0
@@ -110,3 +110,4 @@ class Settings:
 
 
 settings = Settings()
+

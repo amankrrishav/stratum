@@ -441,8 +441,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             last_fetched_at=stats["last_fetched_at"],
             api_calls_used_last_min=fetcher.limiter.used_last_minute(),
             api_calls_limit_rpm=active_cfg.rate_limit_rpm,
-            fetch_in_progress=fetcher.fetch_in_progress,
-            fetch_message=fetcher.fetch_message,
+            fetch_in_progress=fetcher.fetch_in_progress and (fetcher.fetch_symbol == sym or not fetcher.fetch_symbol),
+            fetch_message=fetcher.fetch_message if (fetcher.fetch_symbol == sym or not fetcher.fetch_in_progress) else f"Background stream running for {fetcher.fetch_symbol}",
         )
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
