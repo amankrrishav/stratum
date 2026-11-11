@@ -260,13 +260,15 @@ def build_candles(
     valid_pcts = [p for p in oex_pcts if p is not None]
     global_mean = (sum(valid_pcts) / len(valid_pcts)) if valid_pcts else 0.0
 
-    # Causal rolling 20-bucket baseline + z-score flagging
-    tick_history: list[float] = []
+    # Causal rolling 20-bucket baseline + combined OEX% / OEX-volume z-score flagging
+    pct_history: list[float] = []
+    vol_history: list[float] = []
     out: list[CandleBucketOut] = []
 
     for i, b in enumerate(raw_buckets):
         t_sec = int(b["time"])
         oex_pct = oex_pcts[i] or 0.0
+        oex_vol = float(b["oex_volume"])
         b_prints = prints_by_bucket.get(t_sec, [])
         large_count = len(b_prints)
         oex_notional = sum(p.price * p.size for p in b_prints)
@@ -277,20 +279,31 @@ def build_candles(
         flagged = False
 
         if b["has_tick_data"] and oex_pcts[i] is not None:
-            if len(tick_history) >= 5:
-                win = tick_history[-20:]
-                mean = sum(win) / len(win)
-                var = sum((x - mean) ** 2 for x in win) / max(1, len(win) - 1)
-                std = max(math.sqrt(var), 1.0)  # >= 1% floor avoids tiny-std false positives
-                z_score = round((oex_pct - mean) / std, 2)
-                baseline = round(mean, 2)
-                flagged = (z_score >= z_threshold) and (large_count >= 1)
+            if len(pct_history) >= 5:
+                win_p = pct_history[-20:]
+                mean_p = sum(win_p) / len(win_p)
+                var_p = sum((x - mean_p) ** 2 for x in win_p) / max(1, len(win_p) - 1)
+                std_p = max(math.sqrt(var_p), 1.0)
+                z_pct = (oex_pct - mean_p) / std_p
+
+                win_v = vol_history[-20:]
+                mean_v = sum(win_v) / len(win_v)
+                var_v = sum((x - mean_v) ** 2 for x in win_v) / max(1, len(win_v) - 1)
+                std_v = max(math.sqrt(var_v), 1.0)
+                z_vol = (oex_vol - mean_v) / std_v
+
+                # Combined institutional anomaly: OEX% spike OR OEX volume spike when OEX% >= baseline
+                effective_z = max(z_pct, z_vol) if oex_pct >= mean_p * 1.15 else z_pct
+                z_score = round(effective_z, 2)
+                baseline = round(mean_p, 2)
+                flagged = (effective_z >= z_threshold) and (large_count >= 1)
             elif valid_pcts:
                 baseline = round(global_mean, 2)
                 z_score = round((oex_pct - global_mean) / max(1.0, global_mean * 0.25), 2)
                 flagged = (oex_pct >= global_mean * fallback_mult) and (large_count >= 1)
 
-            tick_history.append(oex_pct)
+            pct_history.append(oex_pct)
+            vol_history.append(oex_vol)
 
         if suppress_auction and auction:
             flagged = False
