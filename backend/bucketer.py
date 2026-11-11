@@ -1,0 +1,361 @@
+"""Time-series bucketing (1m/1h/1d/1w/1M/1Y), z-score flagging, BVC, and auction tagging."""
+
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from datetime import datetime, timezone
+import math
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from backend.cache import CacheStore
+from backend.classifier import (
+    aggregate_bucket_classification,
+    classify_prints,
+    compute_bvc_series,
+)
+from backend.config import Settings
+from backend.models import CandleBucketOut, RawQuote, RawTrade
+
+NY_TZ = ZoneInfo("America/New_York")
+
+VALID_RESOLUTIONS = ("1m", "1h", "1d", "1w", "1M", "1Y")
+
+
+def _bucket_key(ts_sec: int, resolution: str) -> int:
+    if resolution == "1m":
+        return ts_sec - (ts_sec % 60)
+    if resolution == "1h":
+        return ts_sec - (ts_sec % 3600)
+    dt = datetime.fromtimestamp(ts_sec, tz=NY_TZ)
+    if resolution in ("1d", "1Y"):
+        day_start = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        return int(day_start.timestamp())
+    if resolution == "1w":
+        # Monday 00:00 ET
+        monday = dt.date().toordinal() - dt.weekday()
+        mon_dt = datetime.fromordinal(monday).replace(tzinfo=NY_TZ)
+        return int(mon_dt.timestamp())
+    if resolution == "1M":
+        m_dt = dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return int(m_dt.timestamp())
+    return ts_sec
+
+
+def bucket_end_seconds(bucket_start_sec: int, resolution: str) -> int:
+    if resolution == "1m":
+        return bucket_start_sec + 60
+    if resolution == "1h":
+        return bucket_start_sec + 3600
+    if resolution in ("1d", "1Y"):
+        return bucket_start_sec + 86400
+    if resolution == "1w":
+        return bucket_start_sec + 7 * 86400
+    # 1M
+    dt = datetime.fromtimestamp(bucket_start_sec, tz=NY_TZ)
+    if dt.month == 12:
+        nxt = dt.replace(year=dt.year + 1, month=1, day=1)
+    else:
+        nxt = dt.replace(month=dt.month + 1, day=1)
+    return int(nxt.timestamp())
+
+
+def is_auction_window(ts_sec: int, resolution: str) -> bool:
+    """Tier 3A: Flag regular-session opening (09:30-09:45 ET) and closing (15:45-16:00 ET) windows on 1m."""
+    if resolution != "1m":
+        return False
+    dt = datetime.fromtimestamp(ts_sec, tz=NY_TZ)
+    mins = dt.hour * 60 + dt.minute
+    return (9 * 60 + 30 <= mins < 9 * 60 + 45) or (15 * 60 + 45 <= mins < 16 * 60)
+
+
+def filter_institutional_prints(
+    prints: list[RawTrade],
+    min_size: float,
+    min_notional: float,
+    size_mode: str = "or",
+) -> list[RawTrade]:
+    if min_size <= 0 and min_notional <= 0:
+        return prints
+    if size_mode == "and":
+        return [p for p in prints if p.size >= min_size and (p.price * p.size) >= min_notional]
+    return [p for p in prints if p.size >= min_size or (p.price * p.size) >= min_notional]
+
+
+def _aggregate_minute_rows(rows: list[dict], resolution: str) -> list[dict]:
+    """Roll 1m SQLite rows into 1m / 1h / 1d buckets."""
+    if resolution == "1m":
+        return [
+            {
+                "time": int(r["ts_min"]),
+                "open": float(r["open"]),
+                "high": float(r["high"]),
+                "low": float(r["low"]),
+                "close": float(r["close"]),
+                "volume": float(r["total_vol"]),
+                "oex_volume": float(r["oex_vol"]),
+                "notional": float(r["vwap_num"]),
+                "has_tick_data": True,
+            }
+            for r in rows
+        ]
+
+    grouped: dict[int, dict] = {}
+    for r in rows:
+        k = _bucket_key(int(r["ts_min"]), resolution)
+        g = grouped.get(k)
+        if g is None:
+            grouped[k] = {
+                "time": k,
+                "open": float(r["open"]),
+                "high": float(r["high"]),
+                "low": float(r["low"]),
+                "close": float(r["close"]),
+                "volume": float(r["total_vol"]),
+                "oex_volume": float(r["oex_vol"]),
+                "notional": float(r["vwap_num"]),
+                "has_tick_data": True,
+            }
+        else:
+            g["high"] = max(g["high"], float(r["high"]))
+            g["low"] = min(g["low"], float(r["low"]))
+            g["close"] = float(r["close"])
+            g["volume"] += float(r["total_vol"])
+            g["oex_volume"] += float(r["oex_vol"])
+            g["notional"] += float(r["vwap_num"])
+    return [grouped[k] for k in sorted(grouped)]
+
+
+def _merge_daily_and_tick_bars(
+    daily_bars: list[dict],
+    tick_buckets: list[dict],
+    resolution: str,
+) -> list[dict]:
+    """Merge long-range daily bars with tick-level aggregated buckets for 1d/1w/1M/1Y."""
+    merged: dict[int, dict] = {}
+    for b in daily_bars:
+        k = _bucket_key(int(b["ts"]), resolution)
+        g = merged.get(k)
+        notional = float(b["volume"]) * float(b.get("vwap") or b["close"])
+        if g is None:
+            merged[k] = {
+                "time": k,
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+                "volume": float(b["volume"]),
+                "oex_volume": 0.0,
+                "notional": notional,
+                "has_tick_data": False,
+            }
+        else:
+            g["high"] = max(g["high"], float(b["high"]))
+            g["low"] = min(g["low"], float(b["low"]))
+            g["close"] = float(b["close"])
+            g["volume"] += float(b["volume"])
+            g["notional"] += notional
+
+    # Overlay tick-backed buckets where available (rolling 1d tick stats into 1w/1M/1Y cleanly)
+    if resolution in ("1d", "1Y"):
+        for tb in tick_buckets:
+            k = _bucket_key(int(tb["time"]), resolution)
+            merged[k] = tb
+    else:
+        tick_by_key: dict[int, dict] = defaultdict(lambda: {"vol": 0.0, "oex": 0.0})
+        for tb in tick_buckets:
+            k = _bucket_key(int(tb["time"]), resolution)
+            tick_by_key[k]["vol"] += tb["volume"]
+            tick_by_key[k]["oex"] += tb["oex_volume"]
+        for k, tv in tick_by_key.items():
+            if k in merged and tv["oex"] > 0:
+                merged[k]["oex_volume"] = tv["oex"]
+                merged[k]["has_tick_data"] = True
+
+    return [merged[k] for k in sorted(merged)]
+
+
+def build_candles(
+    cache: CacheStore,
+    symbol: str,
+    resolution: str,
+    lookback_days: int = 30,
+    z_threshold: float = 2.0,
+    fallback_mult: float = 1.5,
+    min_size: float = 10_000,
+    min_notional: float = 200_000.0,
+    size_mode: str = "or",
+    stale_ms: float = 500.0,
+    suppress_auction: bool = True,
+    cluster_window_sec: float = 90.0,
+) -> list[CandleBucketOut]:
+    """Assemble candles, compute rolling OEX z-score flags, BVC, and cached print classifications."""
+    symbol = symbol.upper().strip()
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+
+    if resolution == "1m":
+        # Last 5 calendar days of 1m bars so chart stays snappy
+        start_sec = now_sec - max(5, min(lookback_days, 10)) * 86400
+        m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
+        raw_buckets = _aggregate_minute_rows(m_rows, "1m")
+    elif resolution == "1h":
+        start_sec = now_sec - max(10, lookback_days) * 86400
+        m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
+        raw_buckets = _aggregate_minute_rows(m_rows, "1h")
+    else:
+        cal_days = {
+            "1d": max(45, int(lookback_days * 1.55)),
+            "1w": 380,
+            "1M": 380 * 3,
+            "1Y": 370,
+        }.get(resolution, 60)
+        start_sec = now_sec - cal_days * 86400
+        daily = cache.get_daily_bars(symbol, start_sec, now_sec + 86400)
+        m_rows = cache.get_minute_buckets(symbol, start_sec, now_sec + 86400)
+        tick_daily = _aggregate_minute_rows(m_rows, "1d")
+        raw_buckets = _merge_daily_and_tick_bars(daily, tick_daily, resolution)
+        if resolution == "1d" and len(raw_buckets) > lookback_days:
+            raw_buckets = raw_buckets[-lookback_days:]
+
+    if not raw_buckets:
+        return []
+
+    # Load qualifying institutional OEX prints covering the full returned range
+    range_start_ns = raw_buckets[0]["time"] * 1_000_000_000
+    range_end_ns = bucket_end_seconds(raw_buckets[-1]["time"], resolution) * 1_000_000_000
+    all_prints = cache.get_oex_prints(
+        symbol,
+        range_start_ns,
+        range_end_ns,
+        min_size=min_size,
+        min_notional=min_notional,
+        size_mode=size_mode,
+    )
+
+    prints_by_bucket: dict[int, list[RawTrade]] = defaultdict(list)
+    for p in all_prints:
+        b_key = _bucket_key(p.ts_ns // 1_000_000_000, resolution)
+        prints_by_bucket[b_key].append(p)
+
+    # Pre-fetch all cached quotes across the tick range in a single indexed query
+    all_quotes = sorted(
+        cache.get_quotes_range(symbol, range_start_ns - 60_000_000_000, range_end_ns),
+        key=lambda q: q.ts_ns,
+    )
+    all_quote_ts = [q.ts_ns for q in all_quotes]
+
+    # Compute OEX% and BVC series
+    closes = [b["close"] for b in raw_buckets]
+    opens = [b["open"] for b in raw_buckets]
+    bvc_series = compute_bvc_series(closes, opens, window=20)
+
+    oex_pcts: list[Optional[float]] = []
+    for b in raw_buckets:
+        if b["has_tick_data"] and b["volume"] > 0:
+            oex_pcts.append(round((b["oex_volume"] / b["volume"]) * 100.0, 2))
+        else:
+            oex_pcts.append(None)
+
+    valid_pcts = [p for p in oex_pcts if p is not None]
+    global_mean = (sum(valid_pcts) / len(valid_pcts)) if valid_pcts else 0.0
+
+    # Causal rolling 20-bucket baseline + z-score flagging
+    tick_history: list[float] = []
+    out: list[CandleBucketOut] = []
+
+    for i, b in enumerate(raw_buckets):
+        t_sec = int(b["time"])
+        oex_pct = oex_pcts[i] or 0.0
+        b_prints = prints_by_bucket.get(t_sec, [])
+        large_count = len(b_prints)
+        oex_notional = sum(p.price * p.size for p in b_prints)
+        auction = is_auction_window(t_sec, resolution)
+
+        z_score: Optional[float] = None
+        baseline: Optional[float] = None
+        flagged = False
+
+        if b["has_tick_data"] and oex_pcts[i] is not None:
+            if len(tick_history) >= 5:
+                win = tick_history[-20:]
+                mean = sum(win) / len(win)
+                var = sum((x - mean) ** 2 for x in win) / max(1, len(win) - 1)
+                std = max(math.sqrt(var), 1.0)  # >= 1% floor avoids tiny-std false positives
+                z_score = round((oex_pct - mean) / std, 2)
+                baseline = round(mean, 2)
+                flagged = (z_score >= z_threshold) and (large_count >= 1)
+            elif valid_pcts:
+                baseline = round(global_mean, 2)
+                z_score = round((oex_pct - global_mean) / max(1.0, global_mean * 0.25), 2)
+                flagged = (oex_pct >= global_mean * fallback_mult) and (large_count >= 1)
+
+            tick_history.append(oex_pct)
+
+        if suppress_auction and auction:
+            flagged = False
+
+        # Classify prints if flagged or prints already have quotes cached
+        side: Optional[str] = None
+        buy_pct = 0.0
+        sell_pct = 0.0
+        unk_pct = 0.0
+        stale_count = 0
+        confidence: Optional[str] = None
+        programs = 0
+
+        if b_prints and (flagged or all_quotes):
+            b_start_ns = t_sec * 1_000_000_000
+            b_end_ns = bucket_end_seconds(t_sec, resolution) * 1_000_000_000
+            lo_q = bisect_left(all_quote_ts, b_start_ns - 60_000_000_000)
+            hi_q = bisect_right(all_quote_ts, b_end_ns)
+            local_quotes = all_quotes[lo_q:hi_q]
+            if local_quotes:
+                classified, clusters = classify_prints(
+                    b_prints,
+                    local_quotes,
+                    stale_ms=stale_ms,
+                    cluster_window_sec=cluster_window_sec,
+                )
+                agg = aggregate_bucket_classification(classified, bvc_buy_fraction=bvc_series[i])
+                side = agg["side"]
+                buy_pct = agg["buy_pct"]
+                sell_pct = agg["sell_pct"]
+                unk_pct = agg["unk_pct"]
+                stale_count = agg["stale_count"]
+                confidence = agg["confidence"]
+                programs = len(clusters)
+            elif flagged:
+                side = "UNKNOWN"
+                unk_pct = 100.0
+                confidence = "LOW"
+
+        out.append(
+            CandleBucketOut(
+                time=t_sec,
+                open=round(b["open"], 4),
+                high=round(b["high"], 4),
+                low=round(b["low"], 4),
+                close=round(b["close"], 4),
+                volume=round(b["volume"], 2),
+                oex_volume=round(b["oex_volume"], 2),
+                oex_pct=oex_pct,
+                large_prints=large_count,
+                notional=round(oex_notional, 2),
+                z_score=z_score,
+                baseline_oex_pct=baseline,
+                flagged=flagged,
+                auction_window=auction,
+                side=side,  # type: ignore[arg-type]
+                buy_pct=buy_pct,
+                sell_pct=sell_pct,
+                unk_pct=unk_pct,
+                stale_count=stale_count,
+                bvc_buy_fraction=bvc_series[i],
+                confidence=confidence,  # type: ignore[arg-type]
+                programs=programs,
+                has_tick_data=bool(b["has_tick_data"]),
+            )
+        )
+
+    return out

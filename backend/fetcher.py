@@ -1,0 +1,535 @@
+"""Streaming Alpaca Delayed SIP fetcher with rate-limit protection and SQLite caching."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from typing import Callable, Iterable, Optional
+from zoneinfo import ZoneInfo
+
+from alpaca.data.enums import Adjustment, DataFeed
+from alpaca.data.historical import StockHistoricalDataClient
+from alpaca.data.requests import StockBarsRequest
+from alpaca.data.timeframe import TimeFrame
+
+from backend.cache import CacheStore
+from backend.config import (
+    BASE_EXCLUDED_CONDITIONS,
+    ISO_CONDITION_CODE,
+    OFF_EXCHANGE_CODE,
+    Settings,
+    VERIFIED_EXCHANGES,
+)
+from backend.models import RawQuote, RawTrade
+
+logger = logging.getLogger(__name__)
+NY_TZ = ZoneInfo("America/New_York")
+
+
+def parse_ts_ns(value: str | datetime) -> int:
+    """Convert an RFC3339 timestamp string (with up to 9 fractional digits) or datetime to UTC ns."""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        sec = int(dt.timestamp())
+        return sec * 1_000_000_000 + dt.microsecond * 1_000
+
+    s = value.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    # Extract sub-microsecond nanosecond tail if present (e.g. .482910321+00:00)
+    extra_ns = 0
+    dot_idx = s.find(".")
+    if dot_idx != -1:
+        tz_idx = max(s.find("+", dot_idx), s.find("-", dot_idx))
+        frac = s[dot_idx + 1 : tz_idx] if tz_idx != -1 else s[dot_idx + 1 :]
+        if len(frac) > 6:
+            extra_ns = int(frac[6:9].ljust(3, "0"))
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    # Use integer calendar seconds + microsecond + sub-microsecond ns to avoid float precision drift
+    epoch_sec = int((dt - datetime(1970, 1, 1, tzinfo=timezone.utc)).total_seconds())
+    return epoch_sec * 1_000_000_000 + dt.microsecond * 1_000 + extra_ns
+
+
+def ns_to_iso(ts_ns: int) -> str:
+    sec, rem_ns = divmod(ts_ns, 1_000_000_000)
+    ms = rem_ns // 1_000_000
+    dt = datetime.fromtimestamp(sec, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{ms:03d}Z"
+
+
+def ns_to_rfc3339(ts_ns: int) -> str:
+    sec, rem_ns = divmod(ts_ns, 1_000_000_000)
+    dt = datetime.fromtimestamp(sec, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{rem_ns:09d}Z"
+
+
+class RateLimiter:
+    """Thread-safe sliding-window rate limiter (default 180 calls / 60s)."""
+
+    def __init__(self, max_rpm: int = 180) -> None:
+        self.max_rpm = max_rpm
+        self._calls: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - 60.0
+        while self._calls and self._calls[0] < cutoff:
+            self._calls.popleft()
+
+    def used_last_minute(self) -> int:
+        with self._lock:
+            self._prune(time.monotonic())
+            return len(self._calls)
+
+    def remaining_rpm(self) -> int:
+        return max(0, self.max_rpm - self.used_last_minute())
+
+    def acquire(self) -> None:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                self._prune(now)
+                if len(self._calls) < self.max_rpm:
+                    self._calls.append(now)
+                    return
+                sleep_for = 60.0 - (now - self._calls[0]) + 0.05
+            time.sleep(max(0.05, sleep_for))
+
+
+def recent_weekdays(count: int, ref_utc: Optional[datetime] = None) -> list[date]:
+    """Return up to `count` recent weekday dates (America/New_York), newest first."""
+    now_et = (ref_utc or datetime.now(timezone.utc)).astimezone(NY_TZ)
+    # Before 09:46 ET on a weekday, today has no delayed_sip regular-session data yet
+    cur = now_et.date()
+    if now_et.weekday() < 5 and now_et.time() < dt_time(9, 46):
+        cur -= timedelta(days=1)
+    dates: list[date] = []
+    while len(dates) < count:
+        if cur.weekday() < 5:
+            dates.append(cur)
+        cur -= timedelta(days=1)
+    return dates
+
+
+def session_bounds_utc(trading_day: date, feed: str, buffer_minutes: int = 16) -> tuple[datetime, datetime] | None:
+    """Return UTC [start, end] for regular session (09:30-16:00 ET), clamped for delayed_sip."""
+    start_et = datetime.combine(trading_day, dt_time(9, 30), tzinfo=NY_TZ)
+    end_et = datetime.combine(trading_day, dt_time(16, 0), tzinfo=NY_TZ)
+    start_utc = start_et.astimezone(timezone.utc)
+    end_utc = end_et.astimezone(timezone.utc)
+
+    if feed == DataFeed.DELAYED_SIP.value:
+        safe_end = datetime.now(timezone.utc) - timedelta(minutes=buffer_minutes)
+        if safe_end <= start_utc:
+            return None
+        end_utc = min(end_utc, safe_end)
+    return start_utc, end_utc
+
+
+class AlpacaFetcher:
+    """Streams Alpaca trades, targeted NBBO quotes, and daily bars into CacheStore."""
+
+    def __init__(self, settings: Settings, cache: CacheStore) -> None:
+        self.settings = settings
+        self.cache = cache
+        self.limiter = RateLimiter(max_rpm=settings.rate_limit_rpm)
+        self._client: Optional[StockHistoricalDataClient] = None
+        if settings.has_alpaca_keys:
+            self._client = StockHistoricalDataClient(
+                api_key=settings.alpaca_api_key,
+                secret_key=settings.alpaca_secret_key,
+            )
+        self._fetch_lock = threading.Lock()
+        self.fetch_in_progress = False
+        self.fetch_message = ""
+        self._probed_prints: set[tuple[str, int]] = set()
+
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None
+
+    def _api_get(self, path: str, params: dict) -> dict:
+        if self._client is None:
+            raise RuntimeError("Alpaca API credentials are not configured.")
+        self.limiter.acquire()
+        return self._client.get(path=path, data=params)
+
+    # ── Verification: Exchanges & Tape-Aware Conditions (Tier 3B) ──────────────
+
+    def get_exchange_table(self) -> dict[str, str]:
+        cached = self.cache.get_meta("exchanges")
+        if cached:
+            return cached
+        if not self.is_configured:
+            return dict(VERIFIED_EXCHANGES)
+        try:
+            raw = self._api_get("/stocks/meta/exchanges", {})
+            if isinstance(raw, dict) and raw.get(OFF_EXCHANGE_CODE):
+                self.cache.set_meta("exchanges", raw)
+                return raw
+        except Exception as exc:
+            logger.warning("Failed to fetch Alpaca exchanges meta, using verified fallback: %s", exc)
+        return dict(VERIFIED_EXCHANGES)
+
+    def get_excluded_conditions_by_tape(self) -> dict[str, set[str]]:
+        """Return tape-specific excluded condition code sets (Tier 3B)."""
+        result: dict[str, set[str]] = {t: set(BASE_EXCLUDED_CONDITIONS) for t in ("A", "B", "C", "")}
+        if not self.is_configured:
+            return result
+
+        keywords = ("odd lot", "extended", "derivatively", "official close", "official open", "average price", "contingent")
+        for tape in ("A", "B", "C"):
+            meta_key = f"conditions_trade_{tape}"
+            mapping = self.cache.get_meta(meta_key)
+            if mapping is None:
+                try:
+                    mapping = self._api_get("/stocks/meta/conditions/trade", {"tape": tape})
+                    if isinstance(mapping, dict):
+                        self.cache.set_meta(meta_key, mapping)
+                except Exception as exc:
+                    logger.warning("Condition metadata fetch failed for tape %s: %s", tape, exc)
+                    mapping = {}
+            if isinstance(mapping, dict):
+                for code, desc in mapping.items():
+                    if code == ISO_CONDITION_CODE:
+                        continue
+                    desc_l = str(desc).lower()
+                    if any(k in desc_l for k in keywords):
+                        result[tape].add(code)
+        return result
+
+    # ── Daily Bars (fast long-range OHLCV for 1d/1w/1M/1Y) ─────────────────────
+
+    def fetch_daily_bars(self, symbol: str, calendar_days: int = 380) -> int:
+        if not self.is_configured or self._client is None:
+            return 0
+        now_utc = datetime.now(timezone.utc)
+        end_utc = now_utc - timedelta(minutes=self.settings.delayed_sip_buffer_minutes)
+        start_utc = end_utc - timedelta(days=calendar_days)
+
+        self.limiter.acquire()
+        req = StockBarsRequest(
+            symbol_or_symbols=symbol,
+            start=start_utc,
+            end=end_utc,
+            timeframe=TimeFrame.Day,
+            adjustment=Adjustment.SPLIT,
+            feed=DataFeed(self.settings.alpaca_feed),
+        )
+        bar_set = self._client.get_stock_bars(req)
+        raw_bars = bar_set.data.get(symbol, [])
+        formatted = [
+            {
+                "ts": int(b.timestamp.timestamp()),
+                "open": float(b.open),
+                "high": float(b.high),
+                "low": float(b.low),
+                "close": float(b.close),
+                "volume": float(b.volume),
+                "trade_count": int(b.trade_count or 0),
+                "vwap": float(b.vwap or 0.0),
+            }
+            for b in raw_bars
+        ]
+        return self.cache.upsert_daily_bars(symbol, formatted)
+
+    # ── Streaming Day Trade Ingestion ──────────────────────────────────────────
+
+    def fetch_trading_day_trades(
+        self,
+        symbol: str,
+        trading_day: date,
+        force: bool = False,
+        progress_cb: Optional[Callable[[str], None]] = None,
+    ) -> dict:
+        """Stream 1 trading day of SIP trades page-by-page without loading all trades into RAM."""
+        day_str = trading_day.isoformat()
+        ttl_sec = self.settings.cache_ttl_days * 86400
+        # Keep historical (>1d old) cached indefinitely unless forced
+        age_days = (date.today() - trading_day).days
+        effective_ttl = ttl_sec if age_days <= 1 else 86400 * 365
+        if not force and self.cache.is_date_fresh(symbol, day_str, effective_ttl):
+            return {"date": day_str, "cached": True, "pages": 0, "total_trades": 0, "oex_stored": 0}
+
+        bounds = session_bounds_utc(
+            trading_day,
+            self.settings.alpaca_feed,
+            self.settings.delayed_sip_buffer_minutes,
+        )
+        if bounds is None:
+            return {"date": day_str, "cached": False, "pages": 0, "total_trades": 0, "oex_stored": 0}
+
+        start_utc, end_utc = bounds
+        if force:
+            self.cache.clear_symbol_day(symbol, int(start_utc.timestamp()), int(end_utc.timestamp()) + 1)
+
+        excluded_by_tape = self.get_excluded_conditions_by_tape()
+
+        minute_aggs: dict[int, dict] = {}
+        prev_consolidated_price: Optional[float] = None
+        pending_oex: Optional[RawTrade] = None
+
+        page_token: Optional[str] = None
+        pages = 0
+        total_trades = 0
+        oex_stored = 0
+
+        base_params = {
+            "symbols": symbol,
+            "start": start_utc.isoformat(),
+            "end": end_utc.isoformat(),
+            "limit": 10_000,
+            "sort": "asc",
+            "feed": self.settings.alpaca_feed,
+        }
+
+        while True:
+            params = dict(base_params)
+            if page_token:
+                params["page_token"] = page_token
+
+            resp = self._api_get("/stocks/trades", params)
+            pages += 1
+            raw_list = (resp.get("trades") or {}).get(symbol) or []
+            if not raw_list and pages == 1:
+                # Market holiday or no prints; record empty ok only for past days
+                if age_days >= 1:
+                    self.cache.log_fetch(symbol, day_str, 1, 0, 0, status="holiday_or_empty")
+                return {"date": day_str, "cached": False, "pages": 1, "total_trades": 0, "oex_stored": 0}
+
+            page_oex_buffer: list[RawTrade] = []
+            for item in raw_list:
+                tape = item.get("z") or ""
+                conds = tuple(item.get("c") or ())
+                excluded_set = excluded_by_tape.get(tape, BASE_EXCLUDED_CONDITIONS)
+                if any(c in excluded_set for c in conds):
+                    continue
+
+                price = float(item["p"])
+                size = float(item["s"])
+                exch = item.get("x") or ""
+                ts_ns = parse_ts_ns(item["t"])
+                total_trades += 1
+
+                # Complete pending OEX print's next_price using this consolidated print
+                if pending_oex is not None:
+                    pending_oex.next_price = price
+                    page_oex_buffer.append(pending_oex)
+                    pending_oex = None
+
+                # Update 1-minute bucket streaming aggregate
+                ts_sec = ts_ns // 1_000_000_000
+                ts_min = ts_sec - (ts_sec % 60)
+                is_oex = exch == OFF_EXCHANGE_CODE
+
+                agg = minute_aggs.get(ts_min)
+                if agg is None:
+                    minute_aggs[ts_min] = {
+                        "ts_min": ts_min,
+                        "open": price,
+                        "high": price,
+                        "low": price,
+                        "close": price,
+                        "total_vol": size,
+                        "oex_vol": size if is_oex else 0.0,
+                        "oex_count": 1 if is_oex else 0,
+                        "total_count": 1,
+                        "vwap_num": price * size,
+                    }
+                else:
+                    if price > agg["high"]:
+                        agg["high"] = price
+                    if price < agg["low"]:
+                        agg["low"] = price
+                    agg["close"] = price
+                    agg["total_vol"] += size
+                    agg["total_count"] += 1
+                    agg["vwap_num"] += price * size
+                    if is_oex:
+                        agg["oex_vol"] += size
+                        agg["oex_count"] += 1
+
+                # Retain qualifying FINRA 'D' prints for side classification & slider re-tuning
+                if is_oex and (
+                    size >= self.settings.store_min_shares
+                    or (price * size) >= self.settings.store_min_notional
+                ):
+                    pending_oex = RawTrade(
+                        ts_ns=ts_ns,
+                        price=price,
+                        size=size,
+                        exchange=exch,
+                        conditions=conds,
+                        tape=tape,
+                        prev_price=prev_consolidated_price,
+                        next_price=None,
+                    )
+
+                prev_consolidated_price = price
+
+            if page_oex_buffer:
+                oex_stored += self.cache.insert_oex_prints(symbol, page_oex_buffer)
+
+            if progress_cb and pages % 5 == 0:
+                progress_cb(f"Fetching {symbol} {day_str}: {total_trades:,} trades ({pages} pages)")
+
+            page_token = resp.get("next_page_token")
+            if not page_token:
+                break
+
+        if pending_oex is not None:
+            oex_stored += self.cache.insert_oex_prints(symbol, [pending_oex])
+
+        self.cache.upsert_minute_buckets(symbol, minute_aggs.values())
+        self.cache.log_fetch(symbol, day_str, pages, total_trades, oex_stored, status="ok")
+        return {
+            "date": day_str,
+            "cached": False,
+            "pages": pages,
+            "total_trades": total_trades,
+            "oex_stored": oex_stored,
+        }
+
+    # ── Targeted NBBO Quote Enrichment ─────────────────────────────────────────
+
+    def ensure_quotes_for_prints(
+        self,
+        symbol: str,
+        prints: list[RawTrade],
+        max_api_calls: int = 35,
+    ) -> int:
+        """Fetch preceding NBBO quotes for OEX prints using clustered small windows."""
+        if not prints or not self.is_configured:
+            return 0
+
+        # Check which prints haven't been probed yet and don't already have a fresh quote cached
+        lookback_check_ns = 5_000_000_000
+        missing: list[RawTrade] = []
+        for t in prints:
+            if (symbol, t.ts_ns) in self._probed_prints:
+                continue
+            q = self.cache.get_latest_quote_before(symbol, t.ts_ns, lookback_check_ns)
+            if q is None:
+                missing.append(t)
+            else:
+                self._probed_prints.add((symbol, t.ts_ns))
+
+        if not missing:
+            return 0
+
+        # Prioritize highest-notional prints when capping API calls for responsiveness
+        missing.sort(key=lambda t: t.ts_ns)
+        # Cluster prints within 3 seconds of each other into single quote window requests
+        clusters: list[tuple[int, int]] = []
+        c_start = missing[0].ts_ns
+        c_end = missing[0].ts_ns
+        for t in missing[1:]:
+            if t.ts_ns - c_end <= 3_000_000_000:
+                c_end = t.ts_ns
+            else:
+                clusters.append((c_start, c_end))
+                c_start = t.ts_ns
+                c_end = t.ts_ns
+        clusters.append((c_start, c_end))
+
+        api_calls = 0
+        for win_start_ns, win_end_ns in clusters:
+            if api_calls >= max_api_calls:
+                break
+            q_start_ns = win_start_ns - 2_000_000_000
+            params = {
+                "symbols": symbol,
+                "start": ns_to_rfc3339(q_start_ns),
+                "end": ns_to_rfc3339(win_end_ns),
+                "limit": 10_000,
+                "sort": "asc",
+                "feed": self.settings.alpaca_feed,
+            }
+            resp = self._api_get("/stocks/quotes", params)
+            api_calls += 1
+            raw_quotes = (resp.get("quotes") or {}).get(symbol) or []
+
+            if not raw_quotes and api_calls < max_api_calls:
+                # Fallback: grab most recent quote up to 5 minutes prior (marks STALE accurately)
+                fb_params = {
+                    "symbols": symbol,
+                    "start": ns_to_rfc3339(win_start_ns - 300_000_000_000),
+                    "end": ns_to_rfc3339(win_end_ns),
+                    "limit": 1,
+                    "sort": "desc",
+                    "feed": self.settings.alpaca_feed,
+                }
+                fb_resp = self._api_get("/stocks/quotes", fb_params)
+                api_calls += 1
+                raw_quotes = (fb_resp.get("quotes") or {}).get(symbol) or []
+
+            parsed = [
+                RawQuote(
+                    ts_ns=parse_ts_ns(q["t"]),
+                    bid=float(q["bp"]),
+                    ask=float(q["ap"]),
+                    bid_sz=float(q["bs"]),
+                    ask_sz=float(q["as"]),
+                    bid_exch=q.get("bx") or "",
+                    ask_exch=q.get("ax") or "",
+                )
+                for q in raw_quotes
+            ]
+            if parsed:
+                self.cache.upsert_quotes(symbol, parsed)
+            for t in missing:
+                if win_start_ns <= t.ts_ns <= win_end_ns:
+                    self._probed_prints.add((symbol, t.ts_ns))
+
+        return api_calls
+
+    # ── Orchestrated Multi-Day Fetch ───────────────────────────────────────────
+
+    def fetch_recent_days(self, symbol: str, days: int = 1, force: bool = False) -> dict:
+        """Fetch daily bars + tick-level trades for `days` recent active trading days."""
+        symbol = symbol.upper().strip()
+        with self._fetch_lock:
+            self.fetch_in_progress = True
+            self.fetch_message = f"Fetching {symbol}..."
+            try:
+                self.verify_meta_once()
+                self.fetch_daily_bars(symbol, calendar_days=380)
+
+                candidates = recent_weekdays(days + 6)
+                fetched_dates: list[str] = []
+                total_trades = 0
+                oex_stored = 0
+
+                for d in candidates:
+                    if len(fetched_dates) >= days:
+                        break
+                    res = self.fetch_trading_day_trades(
+                        symbol,
+                        d,
+                        force=force,
+                        progress_cb=lambda msg: setattr(self, "fetch_message", msg),
+                    )
+                    if res["cached"] or res["total_trades"] > 0:
+                        fetched_dates.append(res["date"])
+                        total_trades += res["total_trades"]
+                        oex_stored += res["oex_stored"]
+
+                return {
+                    "symbol": symbol,
+                    "dates_fetched": fetched_dates,
+                    "trades_processed": total_trades,
+                    "oex_prints_stored": oex_stored,
+                    "api_calls_used": self.limiter.used_last_minute(),
+                }
+            finally:
+                self.fetch_in_progress = False
+                self.fetch_message = ""
+
+    def verify_meta_once(self) -> None:
+        self.get_exchange_table()
+        self.get_excluded_conditions_by_tape()

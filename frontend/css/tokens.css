@@ -1,0 +1,26 @@
+:root {
+  --bg:       #0d0d0d;
+  --s1:       #141414;
+  --s2:       #1c1c1c;
+  --border:   #2a2a2a;
+  --tp:       #e8e8e8;
+  --ts:       #787878;
+  --tt:       #444444;
+  --accent:   #c084fc;
+  --accent-a: rgba(192, 132, 252, 0.08);
+  --accent-b: rgba(192, 132, 252, 0.35);
+  --green:    #22c55e;
+  --red:      #ef4444;
+  --orange:   #f97316;
+  --grey:     #6b7280;
+  --font:     "Berkeley Mono", "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius:   2px;
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--tp);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.4;
+}

@@ -1,0 +1,431 @@
+"""FastAPI application for the Dark Pool (Off-Exchange) Detector."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from backend.bucketer import (
+    VALID_RESOLUTIONS,
+    bucket_end_seconds,
+    build_candles,
+    is_auction_window,
+)
+from backend.cache import CacheStore
+from backend.classifier import aggregate_bucket_classification, classify_prints
+from backend.config import DEFAULT_TICKERS, OFF_EXCHANGE_CODE, Settings, settings
+from backend.demo_data import generate_demo_bucket_detail, generate_demo_candles
+from backend.fetcher import AlpacaFetcher, ns_to_iso
+from backend.models import (
+    BucketDetailOut,
+    CandlesResponseOut,
+    ClassifiedPrintOut,
+    ClusterProgramOut,
+    FetchRequestIn,
+    FetchResponseOut,
+    StatusOut,
+)
+
+
+def create_app(cfg: Optional[Settings] = None) -> FastAPI:
+    active_cfg = cfg or settings
+    cache = CacheStore(active_cfg.db_path)
+    fetcher = AlpacaFetcher(active_cfg, cache)
+
+    app = FastAPI(title="Dark Pool Detector", version="1.0.0")
+    app.state.settings = active_cfg
+    app.state.cache = cache
+    app.state.fetcher = fetcher
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=active_cfg.cors_origins if active_cfg.cors_origins else ["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    def _enrich_flagged_buckets(symbol: str, resolution: str, candles: list) -> int:
+        """Enrich NBBO quotes for flagged buckets that haven't been quote-matched yet."""
+        if not fetcher.is_configured:
+            return 0
+        flagged = [c for c in candles if c.flagged and c.large_prints > 0]
+        if not flagged:
+            return 0
+        calls = 0
+        # Cap initial enrichment budget so UI remains fast
+        for bucket in flagged[:8]:
+            b_start_ns = bucket.time * 1_000_000_000
+            b_end_ns = bucket_end_seconds(bucket.time, resolution) * 1_000_000_000
+            prints = cache.get_oex_prints(
+                symbol,
+                b_start_ns,
+                b_end_ns,
+                min_size=active_cfg.default_min_size,
+                min_notional=active_cfg.default_min_notional,
+                size_mode=active_cfg.default_size_mode,
+            )
+            calls += fetcher.ensure_quotes_for_prints(symbol, prints[:60], max_api_calls=15)
+        return calls
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {
+            "status": "ok",
+            "alpaca_configured": fetcher.is_configured,
+            "feed": active_cfg.alpaca_feed,
+            "off_exchange_code": OFF_EXCHANGE_CODE,
+        }
+
+    @app.get("/api/defaults")
+    def get_defaults() -> dict:
+        return {
+            "tickers": DEFAULT_TICKERS,
+            "off_exchange_code": OFF_EXCHANGE_CODE,
+            "thresholds": {
+                "z_threshold": active_cfg.default_z_threshold,
+                "min_size": active_cfg.default_min_size,
+                "min_notional": active_cfg.default_min_notional,
+                "size_mode": active_cfg.default_size_mode,
+                "lookback_days": active_cfg.default_lookback_days,
+                "stale_ms": active_cfg.default_stale_ms,
+                "suppress_auction": active_cfg.default_suppress_auction,
+            },
+        }
+
+    @app.get("/api/exchanges")
+    def get_exchanges() -> dict:
+        table = fetcher.get_exchange_table()
+        return {
+            "off_exchange_code": OFF_EXCHANGE_CODE,
+            "finra_label": table.get(OFF_EXCHANGE_CODE, "UNKNOWN"),
+            "exchanges": table,
+        }
+
+    @app.get("/api/candles", response_model=CandlesResponseOut)
+    def get_candles(
+        symbol: str = Query(..., min_length=1, max_length=12),
+        resolution: Literal["1m", "1h", "1d", "1w", "1M", "1Y"] = "1h",
+        lookback_days: int = Query(default=30, ge=1, le=90),
+        z_threshold: float = Query(default=2.0, ge=0.5, le=5.0),
+        min_size: float = Query(default=10_000, ge=0, le=500_000),
+        min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
+        size_mode: Literal["or", "and"] = "or",
+        stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        suppress_auction: bool = True,
+        auto_fetch: bool = True,
+    ) -> CandlesResponseOut:
+        if resolution not in VALID_RESOLUTIONS:
+            raise HTTPException(status_code=400, detail="Unsupported resolution")
+
+        sym = symbol.upper().strip()
+        cached_dates = cache.get_cached_dates(sym)
+        warning: Optional[str] = None
+
+        if not cached_dates and fetcher.is_configured and auto_fetch:
+            try:
+                fetcher.fetch_recent_days(sym, days=1, force=False)
+                cached_dates = cache.get_cached_dates(sym)
+            except Exception as exc:
+                warning = f"Alpaca fetch failed: {exc}"
+
+        if not cached_dates and not fetcher.is_configured:
+            demo = generate_demo_candles(
+                sym,
+                resolution,
+                lookback_days=lookback_days,
+                z_threshold=z_threshold,
+                min_size=min_size,
+                min_notional=min_notional,
+                suppress_auction=suppress_auction,
+            )
+            return CandlesResponseOut(
+                symbol=sym,
+                resolution=resolution,
+                mode="demo_sample",
+                feed="demo_offline",
+                tick_days_cached=[],
+                candles=demo,
+                api_calls_remaining_rpm=fetcher.limiter.remaining_rpm(),
+                warning="Alpaca keys missing in .env — displaying deterministic offline sample data.",
+            )
+
+        candles = build_candles(
+            cache=cache,
+            symbol=sym,
+            resolution=resolution,
+            lookback_days=lookback_days,
+            z_threshold=z_threshold,
+            fallback_mult=active_cfg.default_fallback_mult,
+            min_size=min_size,
+            min_notional=min_notional,
+            size_mode=size_mode,
+            stale_ms=stale_ms,
+            suppress_auction=suppress_auction,
+            cluster_window_sec=active_cfg.default_cluster_window_sec,
+        )
+
+        # Auto-enrich flagged buckets on first view if quotes weren't cached yet
+        if fetcher.is_configured and any(c.flagged and c.side == "UNKNOWN" for c in candles):
+            used = _enrich_flagged_buckets(sym, resolution, candles)
+            if used > 0:
+                candles = build_candles(
+                    cache=cache,
+                    symbol=sym,
+                    resolution=resolution,
+                    lookback_days=lookback_days,
+                    z_threshold=z_threshold,
+                    fallback_mult=active_cfg.default_fallback_mult,
+                    min_size=min_size,
+                    min_notional=min_notional,
+                    size_mode=size_mode,
+                    stale_ms=stale_ms,
+                    suppress_auction=suppress_auction,
+                    cluster_window_sec=active_cfg.default_cluster_window_sec,
+                )
+
+        mode = "live_delayed_sip" if fetcher.is_configured else "cached_only"
+        return CandlesResponseOut(
+            symbol=sym,
+            resolution=resolution,
+            mode=mode,
+            feed=active_cfg.alpaca_feed,
+            tick_days_cached=cached_dates,
+            candles=candles,
+            api_calls_remaining_rpm=fetcher.limiter.remaining_rpm(),
+            warning=warning,
+        )
+
+    @app.get("/api/flags")
+    def get_flags(
+        symbol: str = Query(..., min_length=1, max_length=12),
+        resolution: Literal["1m", "1h", "1d", "1w", "1M", "1Y"] = "1h",
+        lookback_days: int = Query(default=30, ge=1, le=90),
+        z_threshold: float = Query(default=2.0, ge=0.5, le=5.0),
+        min_size: float = Query(default=10_000, ge=0, le=500_000),
+        min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
+        size_mode: Literal["or", "and"] = "or",
+        stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        suppress_auction: bool = True,
+    ) -> dict:
+        resp = get_candles(
+            symbol=symbol,
+            resolution=resolution,
+            lookback_days=lookback_days,
+            z_threshold=z_threshold,
+            min_size=min_size,
+            min_notional=min_notional,
+            size_mode=size_mode,
+            stale_ms=stale_ms,
+            suppress_auction=suppress_auction,
+            auto_fetch=False,
+        )
+        return {
+            "symbol": resp.symbol,
+            "resolution": resp.resolution,
+            "mode": resp.mode,
+            "flags": [c for c in resp.candles if c.flagged],
+        }
+
+    @app.get("/api/trades", response_model=BucketDetailOut)
+    def get_bucket_trades(
+        symbol: str = Query(..., min_length=1, max_length=12),
+        resolution: Literal["1m", "1h", "1d", "1w", "1M", "1Y"] = "1h",
+        bucket_time: int = Query(...),
+        min_size: float = Query(default=10_000, ge=0, le=500_000),
+        min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
+        size_mode: Literal["or", "and"] = "or",
+        stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        bvc_buy_fraction: Optional[float] = Query(default=None),
+        z_score: Optional[float] = Query(default=None),
+        baseline_oex_pct: Optional[float] = Query(default=None),
+        oex_pct: float = Query(default=0.0),
+        oex_volume: float = Query(default=0.0),
+        total_volume: float = Query(default=0.0),
+        ref_price: float = Query(default=100.0),
+    ) -> BucketDetailOut:
+        sym = symbol.upper().strip()
+        cached_dates = cache.get_cached_dates(sym)
+
+        if not cached_dates and not fetcher.is_configured:
+            return generate_demo_bucket_detail(
+                sym,
+                resolution,
+                bucket_time,
+                ref_price=ref_price,
+                min_size=min_size,
+                min_notional=min_notional,
+                bvc_buy_fraction=bvc_buy_fraction,
+                z_score=z_score,
+                baseline_oex=baseline_oex_pct,
+                oex_pct=oex_pct or 58.0,
+                volume=total_volume or 1_200_000.0,
+            )
+
+        end_sec = bucket_end_seconds(bucket_time, resolution)
+        start_ns = bucket_time * 1_000_000_000
+        end_ns = end_sec * 1_000_000_000
+
+        prints = cache.get_oex_prints(
+            sym,
+            start_ns,
+            end_ns,
+            min_size=min_size,
+            min_notional=min_notional,
+            size_mode=size_mode,
+        )
+
+        api_calls_used = 0
+        if prints and fetcher.is_configured:
+            # Cap single click quote enrichment so UI stays responsive
+            api_calls_used = fetcher.ensure_quotes_for_prints(sym, prints[:250], max_api_calls=35)
+
+        quotes = cache.get_quotes_range(sym, start_ns - 300_000_000_000, end_ns)
+        classified, clusters = classify_prints(
+            prints,
+            quotes,
+            stale_ms=stale_ms,
+            cluster_window_sec=active_cfg.default_cluster_window_sec,
+        )
+        agg = aggregate_bucket_classification(classified, bvc_buy_fraction=bvc_buy_fraction)
+
+        # Compute bucket volume metrics directly from minute_buckets if caller didn't supply
+        if total_volume <= 0:
+            m_rows = cache.get_minute_buckets(sym, bucket_time, end_sec)
+            if m_rows:
+                total_volume = sum(float(r["total_vol"]) for r in m_rows)
+                oex_volume = sum(float(r["oex_vol"]) for r in m_rows)
+                oex_pct = round((oex_volume / total_volume) * 100.0, 2) if total_volume > 0 else 0.0
+
+        # Cap serialized rows at 500 largest/latest for crisp frontend rendering
+        display_prints = sorted(classified, key=lambda p: p.ts_ns, reverse=True)[:500]
+
+        return BucketDetailOut(
+            symbol=sym,
+            resolution=resolution,
+            bucket_time=bucket_time,
+            bucket_end_time=end_sec,
+            side=agg["side"],
+            buy_pct=agg["buy_pct"],
+            sell_pct=agg["sell_pct"],
+            unk_pct=agg["unk_pct"],
+            stale_count=agg["stale_count"],
+            bvc_buy_fraction=bvc_buy_fraction,
+            confidence=agg["confidence"],
+            bvc_agrees=agg["bvc_agrees"],
+            oex_volume=round(oex_volume, 2),
+            total_volume=round(total_volume, 2),
+            oex_pct=oex_pct,
+            baseline_oex_pct=baseline_oex_pct,
+            z_score=z_score,
+            large_prints=len(classified),
+            total_notional=round(sum(p.price * p.size for p in classified), 2),
+            auction_window=is_auction_window(bucket_time, resolution),
+            programs=[
+                ClusterProgramOut(
+                    cluster_id=c["cluster_id"],
+                    side=c["side"],
+                    print_count=c["print_count"],
+                    total_shares=c["total_shares"],
+                    total_notional=round(c["total_notional"], 2),
+                    start_ts=ns_to_iso(c["start_ts_ns"]),
+                    end_ts=ns_to_iso(c["end_ts_ns"]),
+                )
+                for c in clusters
+            ],
+            trades=[
+                ClassifiedPrintOut(
+                    ts=ns_to_iso(p.ts_ns),
+                    ts_ms=p.ts_ns // 1_000_000,
+                    price=p.price,
+                    size=p.size,
+                    notional=round(p.price * p.size, 2),
+                    exchange=p.exchange,
+                    tape=p.tape,
+                    conditions=list(p.conditions),
+                    lr_side=p.lr_side,
+                    emo_side=p.emo_side,
+                    final_side=p.final_side,
+                    conf=p.conf,
+                    bid=p.bid,
+                    ask=p.ask,
+                    quote_age_ms=p.quote_age_ms,
+                    stale=p.stale,
+                    iso=p.iso,
+                    reason=p.reason,
+                    cluster_id=p.cluster_id,
+                )
+                for p in display_prints
+            ],
+            quotes_enriched=len(quotes),
+            api_calls_used=api_calls_used,
+        )
+
+    @app.post("/api/fetch", response_model=FetchResponseOut)
+    def trigger_fetch(payload: FetchRequestIn) -> FetchResponseOut:
+        sym = payload.symbol.upper().strip()
+        if not fetcher.is_configured:
+            return FetchResponseOut(
+                symbol=sym,
+                dates_fetched=[],
+                trades_processed=0,
+                oex_prints_stored=0,
+                api_calls_used=0,
+                mode="demo_sample",
+                message="Alpaca keys not configured in .env; running in offline demo mode.",
+            )
+        try:
+            res = fetcher.fetch_recent_days(sym, days=payload.days, force=payload.force)
+            # Pre-enrich quotes for flagged 1h buckets
+            candles_1h = build_candles(
+                cache=cache,
+                symbol=sym,
+                resolution="1h",
+                lookback_days=max(10, payload.days),
+            )
+            _enrich_flagged_buckets(sym, "1h", candles_1h)
+            return FetchResponseOut(
+                symbol=sym,
+                dates_fetched=res["dates_fetched"],
+                trades_processed=res["trades_processed"],
+                oex_prints_stored=res["oex_prints_stored"],
+                api_calls_used=fetcher.limiter.used_last_minute(),
+                mode="live_delayed_sip",
+                message=f"Cached {len(res['dates_fetched'])} trading day(s) for {sym}.",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Alpaca fetch failed: {exc}") from exc
+
+    @app.get("/api/status", response_model=StatusOut)
+    def get_status(symbol: str = Query(default="NVDA", min_length=1, max_length=12)) -> StatusOut:
+        sym = symbol.upper().strip()
+        stats = cache.get_symbol_stats(sym)
+        return StatusOut(
+            symbol=sym,
+            alpaca_configured=fetcher.is_configured,
+            mode="live_delayed_sip" if fetcher.is_configured else "demo_sample",
+            feed=active_cfg.alpaca_feed,
+            cached_dates=cache.get_cached_dates(sym),
+            minute_buckets_count=stats["minute_buckets_count"],
+            oex_prints_count=stats["oex_prints_count"],
+            quotes_count=stats["quotes_count"],
+            daily_bars_count=stats["daily_bars_count"],
+            last_fetched_at=stats["last_fetched_at"],
+            api_calls_used_last_min=fetcher.limiter.used_last_minute(),
+            api_calls_limit_rpm=active_cfg.rate_limit_rpm,
+            fetch_in_progress=fetcher.fetch_in_progress,
+            fetch_message=fetcher.fetch_message,
+        )
+
+    frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
+    if frontend_dir.exists():
+        app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
+
+    return app
+
+
+app = create_app()
