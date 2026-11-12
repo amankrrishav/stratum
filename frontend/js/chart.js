@@ -186,6 +186,19 @@ export class DualChartManager {
       wickUpColor: '#22c55e',
       wickDownColor: '#ef4444',
     });
+    this.candleSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.06, bottom: 0.22 },
+    });
+
+    this.volumeSeries = this.candleChart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'volume',
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+    this.candleChart.priceScale('volume').applyOptions({
+      scaleMargins: { top: 0.80, bottom: 0.0 },
+    });
 
     this.oexSeries = this.oexChart.addHistogramSeries({
       priceFormat: { type: 'percent', precision: 1, minMove: 0.1 },
@@ -279,7 +292,8 @@ export class DualChartManager {
     resize();
   }
 
-  setData(candles, resolution, selectedTime = null) {
+  setData(candles, resolution, selectedTime = null, { preserveView = false } = {}) {
+    const hadCandles = this.candles.length > 0;
     this.candles = candles || [];
     this.bucketMap.clear();
     for (const c of this.candles) {
@@ -298,6 +312,18 @@ export class DualChartManager {
         high: c.high,
         low: c.low,
         close: c.close,
+      }))
+    );
+
+    this.volumeSeries.setData(
+      this.candles.map((c) => ({
+        time: c.time,
+        value: Number.isFinite(c.volume) ? c.volume : 0,
+        color: c.flagged
+          ? 'rgba(192, 132, 252, 0.55)'
+          : c.close >= c.open
+            ? 'rgba(34, 197, 94, 0.34)'
+            : 'rgba(239, 68, 68, 0.34)',
       }))
     );
 
@@ -335,7 +361,9 @@ export class DualChartManager {
     const flaggedZones = this.candles.filter((c) => c.flagged);
     this.overlay.setZones(flaggedZones, selectedTime);
 
-    this.resetView();
+    if (!preserveView || !hadCandles) {
+      this.resetView();
+    }
 
     return meanBaseline;
   }

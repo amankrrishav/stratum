@@ -41,6 +41,9 @@ export class StatusBar {
     if (status.fetch_in_progress && status.fetch_message) {
       this.noteEl.className = 'ok';
       this.noteEl.textContent = status.fetch_message;
+    } else if (!status.fetch_in_progress && status.fetch_message && status.fetch_message.startsWith('Fetch error')) {
+      this.noteEl.className = 'err';
+      this.noteEl.textContent = status.fetch_message;
     }
   }
 

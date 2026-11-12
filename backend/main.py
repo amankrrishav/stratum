@@ -232,10 +232,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             try:
                 if stats["daily_bars_count"] == 0:
                     fetcher.fetch_daily_bars(sym, calendar_days=1100)
-                if resolution in ("1m", "1h") and stats["minute_buckets_count"] == 0:
-                    # Fast 1-call intraday bar seed (<0.4s) so chart renders immediately
-                    if not cache.get_intraday_bars(sym, 0, 2**50):
-                        fetcher.fetch_intraday_bars(sym, calendar_days=7)
+                if resolution in ("1m", "1h") and not cache.get_intraday_bars(sym, 0, 2**50):
+                    # Fast 1-call intraday bar seed (<0.4s) so candles & volume bars render immediately
+                    fetcher.fetch_intraday_bars(sym, calendar_days=7)
             except Exception as exc:
                 warning = f"Alpaca bar seed failed: {exc}"
 
@@ -579,6 +578,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     def get_status(symbol: str = Query(default="NVDA", min_length=1, max_length=12)) -> StatusOut:
         sym = symbol.upper().strip()
         stats = cache.get_symbol_stats(sym)
+        fetch_in_progress, fetch_message = fetcher.get_fetch_status(sym)
         return StatusOut(
             symbol=sym,
             alpaca_configured=fetcher.is_configured,
@@ -592,8 +592,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             last_fetched_at=stats["last_fetched_at"],
             api_calls_used_last_min=fetcher.limiter.used_last_minute(),
             api_calls_limit_rpm=active_cfg.rate_limit_rpm,
-            fetch_in_progress=fetcher.fetch_in_progress and (fetcher.fetch_symbol == sym or not fetcher.fetch_symbol),
-            fetch_message=fetcher.fetch_message if (fetcher.fetch_symbol == sym or not fetcher.fetch_in_progress) else f"Background stream running for {fetcher.fetch_symbol}",
+            fetch_in_progress=fetch_in_progress,
+            fetch_message=fetch_message,
         )
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"

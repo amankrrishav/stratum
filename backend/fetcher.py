@@ -223,10 +223,24 @@ class AlpacaFetcher:
                 api_key=settings.alpaca_api_key,
                 secret_key=settings.alpaca_secret_key,
             )
+            session = getattr(self._client, "_session", None)
+            if session is not None and hasattr(session, "request"):
+                _orig_req = session.request
+
+                def _timed_request(method, url, **kwargs):
+                    kwargs.setdefault("timeout", (6, 18))
+                    return _orig_req(method, url, **kwargs)
+
+                session.request = _timed_request
         self._fetch_lock = threading.Lock()
         self._assets_lock = threading.Lock()
         self._active_bg: set[str] = set()
         self._bg_lock = threading.Lock()
+        self._priority_symbol = ""
+        self._symbol_messages: dict[str, str] = {}
+        self._last_error: dict[str, tuple[float, str]] = {}
+        self._daily_seeded_at: dict[str, float] = {}
+        self._intraday_seeded_at: dict[str, float] = {}
         self.fetch_in_progress = False
         self.fetch_symbol = ""
         self.fetch_message = ""
@@ -234,6 +248,23 @@ class AlpacaFetcher:
         self._probed_lock = threading.Lock()
         self._macro_lock = threading.Lock()
         self._macro_cache: Optional[tuple[float, dict]] = None
+
+    def get_fetch_status(self, symbol: str) -> tuple[bool, str]:
+        """Return (fetch_in_progress, status_message) accurately even while queued or after error."""
+        sym = symbol.upper().strip()
+        if self.fetch_in_progress and (self.fetch_symbol == sym or not self.fetch_symbol):
+            return True, self.fetch_message or f"Streaming {sym}…"
+        with self._bg_lock:
+            is_queued = sym in self._active_bg
+            queued_msg = self._symbol_messages.get(sym, "")
+        if is_queued:
+            if self.fetch_in_progress and self.fetch_symbol:
+                return True, f"Queued {sym} behind {self.fetch_symbol}…"
+            return True, queued_msg or f"Starting {sym} background stream…"
+        err = self._last_error.get(sym)
+        if err and (time.monotonic() - err[0]) < 120.0:
+            return False, err[1]
+        return False, ""
 
     def _is_probed(self, symbol: str, ts_ns: int) -> bool:
         key = (symbol, ts_ns)
@@ -369,7 +400,9 @@ class AlpacaFetcher:
             }
             for b in raw_bars
         ]
-        return self.cache.upsert_daily_bars(symbol, formatted)
+        inserted = self.cache.upsert_daily_bars(symbol, formatted)
+        self._daily_seeded_at[symbol.upper().strip()] = time.monotonic()
+        return inserted
 
     def fetch_intraday_bars(self, symbol: str, calendar_days: int = 7) -> int:
         """Fast 1-call intraday 1m price bar seed so charts render in <0.5s while ticks stream."""
@@ -406,7 +439,9 @@ class AlpacaFetcher:
                         "volume": float(b.volume),
                     }
                 )
-        return self.cache.upsert_intraday_bars(symbol, formatted)
+        inserted = self.cache.upsert_intraday_bars(symbol, formatted)
+        self._intraday_seeded_at[symbol.upper().strip()] = time.monotonic()
+        return inserted
 
     # ── Streaming Day Trade Ingestion ──────────────────────────────────────────
 
@@ -416,6 +451,7 @@ class AlpacaFetcher:
         trading_day: date,
         force: bool = False,
         progress_cb: Optional[Callable[[str], None]] = None,
+        should_abort: Optional[Callable[[], bool]] = None,
     ) -> dict:
         """Stream 1 trading day of SIP trades page-by-page without loading all trades into RAM."""
         day_str = trading_day.isoformat()
@@ -457,6 +493,15 @@ class AlpacaFetcher:
         }
 
         while True:
+            if should_abort and should_abort():
+                return {
+                    "date": day_str,
+                    "cached": False,
+                    "pages": pages,
+                    "total_trades": 0,
+                    "oex_stored": 0,
+                    "aborted": True,
+                }
             params = dict(base_params)
             if page_token:
                 params["page_token"] = page_token
@@ -554,11 +599,11 @@ class AlpacaFetcher:
             if page_oex_buffer:
                 oex_stored += self.cache.insert_oex_prints(symbol, page_oex_buffer)
 
-            if pages % 5 == 0:
+            if pages == 1 or pages % 2 == 0:
                 if minute_aggs:
                     self.cache.upsert_minute_buckets(symbol, minute_aggs.values())
                 if progress_cb:
-                    progress_cb(f"Streaming {symbol} {day_str}: {total_trades:,} trades ({pages} pages)")
+                    progress_cb(f"Streaming {symbol} {day_str}: {total_trades:,} trades ({pages}p)")
 
             page_token = resp.get("next_page_token")
             if not page_token:
@@ -702,32 +747,63 @@ class AlpacaFetcher:
 
     # ── Orchestrated Multi-Day Fetch ───────────────────────────────────────────
 
-    def fetch_recent_days(self, symbol: str, days: int = 1, force: bool = False) -> dict:
+    def fetch_recent_days(
+        self,
+        symbol: str,
+        days: int = 1,
+        force: bool = False,
+        skip_bars_if_recent: bool = False,
+        is_bg_auto: bool = False,
+    ) -> dict:
         """Fetch daily bars + tick-level trades for `days` recent active trading days."""
         symbol = symbol.upper().strip()
         with self._fetch_lock:
             self.fetch_in_progress = True
             self.fetch_symbol = symbol
             self.fetch_message = f"Fetching {symbol}..."
+            self._last_error.pop(symbol, None)
             try:
+                if is_bg_auto and self._priority_symbol and self._priority_symbol != symbol:
+                    return {
+                        "symbol": symbol,
+                        "dates_fetched": [],
+                        "trades_processed": 0,
+                        "oex_prints_stored": 0,
+                        "api_calls_used": self.limiter.used_last_minute(),
+                        "preempted": True,
+                    }
+
                 self.verify_meta_once()
-                self.fetch_daily_bars(symbol, calendar_days=1100)
-                self.fetch_intraday_bars(symbol, calendar_days=7)
+                now_mono = time.monotonic()
+                if force or not (
+                    skip_bars_if_recent and (now_mono - self._daily_seeded_at.get(symbol, -1e9)) < 120.0
+                ):
+                    self.fetch_daily_bars(symbol, calendar_days=1100)
+                if force or not (
+                    skip_bars_if_recent and (now_mono - self._intraday_seeded_at.get(symbol, -1e9)) < 60.0
+                ):
+                    self.fetch_intraday_bars(symbol, calendar_days=7)
 
                 candidates = recent_weekdays(days + 6)
                 fetched_dates: list[str] = []
                 total_trades = 0
                 oex_stored = 0
 
+                def _should_abort() -> bool:
+                    return bool(is_bg_auto and self._priority_symbol and self._priority_symbol != symbol)
+
                 for d in candidates:
-                    if len(fetched_dates) >= days:
+                    if len(fetched_dates) >= days or _should_abort():
                         break
                     res = self.fetch_trading_day_trades(
                         symbol,
                         d,
                         force=force,
                         progress_cb=lambda msg: setattr(self, "fetch_message", msg),
+                        should_abort=_should_abort if is_bg_auto else None,
                     )
+                    if res.get("aborted"):
+                        break
                     if res["cached"] or res["total_trades"] > 0:
                         fetched_dates.append(res["date"])
                         total_trades += res["total_trades"]
@@ -756,22 +832,32 @@ class AlpacaFetcher:
         sym = symbol.upper().strip()
         if not self.is_configured:
             return False
+        self._priority_symbol = sym
+        self._last_error.pop(sym, None)
         with self._bg_lock:
             if sym in self._active_bg:
                 return False
             self._active_bg.add(sym)
+            self._symbol_messages[sym] = f"Starting {sym} SIP stream..."
 
         def _worker() -> None:
             try:
-                self.fetch_recent_days(sym, days=days, force=force)
+                self.fetch_recent_days(
+                    sym,
+                    days=days,
+                    force=force,
+                    skip_bars_if_recent=(not force),
+                    is_bg_auto=(days == 1 and not force),
+                )
                 if on_complete:
                     on_complete(sym)
             except Exception as exc:
                 logger.exception("Background fetch failed for %s: %s", sym, exc)
-                self.fetch_message = f"Fetch error ({sym}): {exc}"
+                self._last_error[sym] = (time.monotonic(), f"Fetch error ({sym}): {exc}")
             finally:
                 with self._bg_lock:
                     self._active_bg.discard(sym)
+                    self._symbol_messages.pop(sym, None)
 
         threading.Thread(target=_worker, daemon=True, name=f"fetch-{sym}").start()
         return True

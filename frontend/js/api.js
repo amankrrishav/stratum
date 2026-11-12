@@ -7,10 +7,24 @@ export const API_BASE = (PARAM_API || STORED_API || (IS_GITHUB_PAGES ? 'https://
 
 async function request(path, options = {}) {
   const url = `${API_BASE}${path}`;
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
+  const { timeoutMs = 25000, signal: callerSignal, ...fetchOpts } = options;
+  const controller = !callerSignal ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json' },
+      ...fetchOpts,
+      signal: callerSignal || controller?.signal,
+    });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw new Error(`Request timeout (${Math.round(timeoutMs / 1000)}s)`);
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!res.ok) {
     const text = await res.text();
     let msg = `HTTP ${res.status}`;

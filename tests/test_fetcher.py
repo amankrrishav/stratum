@@ -409,4 +409,60 @@ def test_parse_yahoo_macro_quote_and_offline_fallback(tmp_path: Path):
     assert cached["items"][4]["price"] == 4.998
 
 
+def test_get_fetch_status_reports_queued_and_aborted_page_flush(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKTEST", alpaca_secret_key="SECTEST", cache_dir=tmp_path / "q")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    # Queued behind another active symbol must STILL report in_progress=True for NBIS
+    fetcher.fetch_in_progress = True
+    fetcher.fetch_symbol = "NVDA"
+    with fetcher._bg_lock:
+        fetcher._active_bg.add("NBIS")
+        fetcher._symbol_messages["NBIS"] = "Starting NBIS SIP stream..."
+
+    in_prog, msg = fetcher.get_fetch_status("NBIS")
+    assert in_prog is True
+    assert "NVDA" in msg
+
+    # Clean up active state and verify page-1 progressive minute bucket flush + early abort
+    fetcher.fetch_in_progress = False
+    fetcher.fetch_symbol = ""
+    with fetcher._bg_lock:
+        fetcher._active_bg.discard("NBIS")
+
+    page1 = {
+        "trades": {
+            "NBIS": [
+                {"t": "2026-11-09T14:35:00Z", "p": 31.5, "s": 500, "x": "D", "c": [], "z": "C", "i": 10},
+                {"t": "2026-11-09T14:35:05Z", "p": 31.6, "s": 200, "x": "Q", "c": [], "z": "C", "i": 11},
+            ]
+        },
+        "next_page_token": "p2",
+    }
+    calls = 0
+
+    def _fake_get(_path, _params):
+        nonlocal calls
+        calls += 1
+        return page1
+
+    fetcher._api_get = _fake_get  # type: ignore[method-assign]
+    fetcher.get_excluded_conditions_by_tape = lambda: {"A": set(), "B": set(), "C": set(), "": set()}  # type: ignore[method-assign]
+
+    res = fetcher.fetch_trading_day_trades(
+        "NBIS",
+        date(2026, 11, 9),
+        force=True,
+        should_abort=lambda: calls >= 1,
+    )
+    assert res["aborted"] is True
+    assert calls == 1
+    # Page 1 already flushed minute buckets into SQLite without waiting for page 5
+    buckets = cache.get_minute_buckets("NBIS", 0, 2**50)
+    assert len(buckets) == 1
+    assert buckets[0]["oex_vol"] == 500.0
+
+
+
 

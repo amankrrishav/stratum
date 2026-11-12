@@ -14,6 +14,11 @@ import { StatusBar } from './statusbar.js';
 
 const DEFAULT_TICKERS = ['NBIS', 'AAOI', 'AEHR', 'CRDO', 'APLD', 'COHR', 'VST', 'AVGO', 'NVDA'];
 
+const DP_POLL_MS = 1500;
+const DP_OPTIMAL_TIMEOUT_MS = 12000;
+const DP_RECOVERY_TIMEOUT_MS = 28000;
+const DP_MAX_POLL_ERRORS = 4;
+
 const state = {
   symbol: 'NVDA',
   resolution: '1h',
@@ -27,6 +32,10 @@ const state = {
   activeDropdownIdx: -1,
   pollTimer: null,
   pollTicks: 0,
+  pollStartedAt: 0,
+  pollErrors: 0,
+  recoveryAttempted: false,
+  forceRecoveryAttempted: false,
 };
 
 const statusbar = new StatusBar();
@@ -117,39 +126,117 @@ function stopPolling() {
   }
 }
 
+function hasRenderedTickData(candles = state.candles) {
+  return Array.isArray(candles) && candles.some((c) => c.has_tick_data);
+}
+
 function scheduleBackgroundPoll(symbol) {
   stopPolling();
   state.pollTicks = 0;
+  state.pollStartedAt = Date.now();
+  state.pollErrors = 0;
+  state.recoveryAttempted = false;
+  state.forceRecoveryAttempted = false;
 
   const tick = async () => {
     if (state.symbol !== symbol) return;
     try {
       const st = await fetchStatus(symbol);
+      if (state.symbol !== symbol) return;
+      state.pollErrors = 0;
       statusbar.updateStatus(st);
       state.pollTicks += 1;
 
+      const elapsedMs = Date.now() - state.pollStartedAt;
+      const elapsedSec = Math.round(elapsedMs / 1000);
+      const hasTicks = hasRenderedTickData();
+
       if (st.fetch_in_progress) {
-        loadingBanner.classList.add('visible');
-        loadingBanner.textContent = st.fetch_message || `Streaming ${symbol} SIP trades…`;
-        if (state.pollTicks % 3 === 0) {
+        if (elapsedMs >= DP_OPTIMAL_TIMEOUT_MS && !hasTicks) {
+          // Optimal window exceeded without tick-backed darkpool data: pull partial buckets & auto-check
           await loadTickerData({ quiet: true, autoFetch: false });
+          if (state.symbol !== symbol) return;
+          if (!hasRenderedTickData() && elapsedMs >= DP_RECOVERY_TIMEOUT_MS && !state.forceRecoveryAttempted) {
+            state.forceRecoveryAttempted = true;
+            loadingBanner.classList.add('visible');
+            loadingBanner.textContent = `Auto-checker (${elapsedSec}s): dark pool trades delayed — forcing recovery retry for ${symbol}…`;
+            try {
+              await triggerBackfill(symbol, 1, true);
+            } catch (_) {
+              // Keep polling status; next tick will inspect recovery outcome
+            }
+          } else {
+            loadingBanner.classList.add('visible');
+            loadingBanner.textContent = `${st.fetch_message || `Streaming ${symbol} SIP trades…`} (${elapsedSec}s)`;
+          }
+        } else {
+          loadingBanner.classList.add('visible');
+          loadingBanner.textContent = st.fetch_message || `Streaming ${symbol} SIP trades…`;
+          if (state.pollTicks % 2 === 0) {
+            await loadTickerData({ quiet: true, autoFetch: false });
+          }
         }
-        state.pollTimer = setTimeout(tick, 1500);
+        if (state.symbol === symbol) {
+          state.pollTimer = setTimeout(tick, DP_POLL_MS);
+        }
+        return;
+      }
+
+      // Fetch not reported in progress: always pull fresh candles to render purple zones immediately
+      await loadTickerData({ quiet: true, autoFetch: false });
+      if (state.symbol !== symbol) return;
+
+      const hasError = st.fetch_message && st.fetch_message.startsWith('Fetch error');
+      if (hasError) {
+        loadingBanner.classList.remove('visible');
+        statusbar.setError(st.fetch_message);
+        stopPolling();
+        return;
+      }
+
+      // Auto-checker: if live mode still has 0 tick-backed bars past or at check, recover once automatically
+      if (st.mode === 'live_delayed_sip' && !hasRenderedTickData()) {
+        if (!state.recoveryAttempted && elapsedMs >= 2000) {
+          state.recoveryAttempted = true;
+          loadingBanner.classList.add('visible');
+          loadingBanner.textContent = `Auto-checker (${elapsedSec}s): dark pool trades missing for ${symbol} — triggering recovery fetch…`;
+          try {
+            await triggerBackfill(symbol, 1, elapsedMs >= DP_OPTIMAL_TIMEOUT_MS);
+            if (state.symbol === symbol) {
+              state.pollTimer = setTimeout(tick, DP_POLL_MS);
+            }
+            return;
+          } catch (recErr) {
+            statusbar.setError(`Auto-checker recovery failed for ${symbol}: ${recErr.message}`);
+          }
+        }
+      }
+
+      loadingBanner.classList.remove('visible');
+      stopPolling();
+    } catch (err) {
+      if (state.symbol !== symbol) return;
+      state.pollErrors += 1;
+      if (state.pollErrors <= DP_MAX_POLL_ERRORS) {
+        const delayMs = DP_POLL_MS * state.pollErrors;
+        loadingBanner.classList.add('visible');
+        loadingBanner.textContent = `Reconnecting to ${symbol} stream (${state.pollErrors}/${DP_MAX_POLL_ERRORS})…`;
+        state.pollTimer = setTimeout(tick, delayMs);
       } else {
         loadingBanner.classList.remove('visible');
-        await loadTickerData({ quiet: true, autoFetch: false });
+        statusbar.setError(`Stream check paused for ${symbol}: ${err.message}`);
+        stopPolling();
       }
-    } catch (_) {
-      stopPolling();
     }
   };
 
-  state.pollTimer = setTimeout(tick, 1500);
+  state.pollTimer = setTimeout(tick, DP_POLL_MS);
 }
 
 async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
   const reqId = ++state.requestSeq;
   if (!quiet) {
+    stopPolling();
     titleEl.textContent = `${state.symbol} · ${state.resolution} · LOADING`;
     loadingBanner.classList.add('visible');
     loadingBanner.textContent = `Loading ${state.symbol} (${state.resolution})…`;
@@ -171,7 +258,12 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
     }
 
     emptyMsg.classList.toggle('visible', state.candles.length === 0);
-    const meanBaseline = charts.setData(state.candles, state.resolution, state.selectedTime);
+    const meanBaseline = charts.setData(
+      state.candles,
+      state.resolution,
+      state.selectedTime,
+      { preserveView: quiet && state.candles.length > 0 }
+    );
     const effNot = data.effective_min_notional != null
       ? (data.effective_min_notional >= 1e6 ? `$${(data.effective_min_notional / 1e6).toFixed(2)}M` : `$${Math.round(data.effective_min_notional / 1e3)}K`)
       : '$200K';
@@ -192,10 +284,20 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
     if (reqId !== state.requestSeq) return;
     statusbar.updateStatus(st);
 
+    const needsWatchdog = (
+      st.fetch_in_progress
+      || Boolean(data.warning && data.warning.includes('Refreshing'))
+      || (data.mode === 'live_delayed_sip' && !hasRenderedTickData(state.candles))
+    );
+
     if (st.fetch_in_progress) {
       loadingBanner.classList.add('visible');
       loadingBanner.textContent = st.fetch_message || `Streaming ${state.symbol} SIP trades…`;
       if (!quiet) scheduleBackgroundPoll(state.symbol);
+    } else if (!quiet && needsWatchdog) {
+      loadingBanner.classList.add('visible');
+      loadingBanner.textContent = `Verifying ${state.symbol} dark pool trades…`;
+      scheduleBackgroundPoll(state.symbol);
     } else if (!quiet) {
       loadingBanner.classList.remove('visible');
     }

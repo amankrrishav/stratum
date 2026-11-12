@@ -132,3 +132,27 @@ def test_macro_endpoint_returns_benchmarks(tmp_path: Path):
     assert body["source"] == "live"
     assert [x["id"] for x in body["items"]] == ["SPX", "US10Y"]
 
+
+def test_status_reports_queued_symbol_in_progress(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    fetcher = app.state.fetcher
+    fetcher.fetch_in_progress = True
+    fetcher.fetch_symbol = "NVDA"
+    with fetcher._bg_lock:
+        fetcher._active_bg.add("NBIS")
+        fetcher._symbol_messages["NBIS"] = "Starting NBIS SIP stream..."
+    try:
+        res = client.get("/api/status", params={"symbol": "NBIS"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["fetch_in_progress"] is True
+        assert "NVDA" in body["fetch_message"]
+    finally:
+        fetcher.fetch_in_progress = False
+        fetcher.fetch_symbol = ""
+        with fetcher._bg_lock:
+            fetcher._active_bg.discard("NBIS")
+            fetcher._symbol_messages.pop("NBIS", None)
+
+
