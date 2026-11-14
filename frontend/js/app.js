@@ -115,11 +115,21 @@ function renderXhair(b) {
     dpLine = '<div style="color:var(--tt)">Price bar only — click "+5d Ticks" to backfill FINRA D prints</div>';
   }
 
+  let baselineDelta = '';
+  const basePrice = typeof charts.getBasePrice === 'function' ? charts.getBasePrice() : null;
+  if (charts.chartStyle === 'baseline' && Number.isFinite(basePrice) && basePrice > 0) {
+    const delta = b.close - basePrice;
+    const pct = (delta / basePrice) * 100;
+    const sign = delta >= 0 ? '+' : '';
+    const color = delta >= 0 ? 'var(--green)' : 'var(--red)';
+    baselineDelta = `&nbsp; <span style="color:${color};font-weight:700;">${sign}$${delta.toFixed(2)} (${sign}${pct.toFixed(2)}%)</span> <span style="color:var(--tt);font-size:9px;">vs BASE $${basePrice.toFixed(2)}</span>`;
+  }
+
   xhairEl.innerHTML = `
     <div>${formatTsShort(b.time)} &nbsp; O <span>$${b.open.toFixed(2)}</span>
       &nbsp; H <span>$${b.high.toFixed(2)}</span>
       &nbsp; L <span>$${b.low.toFixed(2)}</span>
-      &nbsp; C <span>$${b.close.toFixed(2)}</span>
+      &nbsp; C <span>$${b.close.toFixed(2)}</span>${baselineDelta}
       &nbsp; Vol <span>${fmtCompactVol(b.volume)}</span></div>
     ${dpLine}
   `;
@@ -524,12 +534,14 @@ function wireControls() {
       modeCandlesBtn.classList.add('active');
       modeLineBtn.classList.remove('active');
       charts.setChartStyle('candles');
+      renderXhair();
     });
 
     modeLineBtn.addEventListener('click', () => {
       modeLineBtn.classList.add('active');
       modeCandlesBtn.classList.remove('active');
       charts.setChartStyle('baseline');
+      renderXhair();
     });
   }
 }

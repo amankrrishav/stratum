@@ -276,12 +276,24 @@ export class DualChartManager {
     this.baselineSeries = this.candleChart.addBaselineSeries({
       baseValue: { type: 'price', price: 0 },
       topLineColor: '#22c55e',
-      topFillColor1: 'rgba(34, 197, 94, 0.28)',
-      topFillColor2: 'rgba(34, 197, 94, 0.04)',
+      topFillColor1: 'rgba(0, 0, 0, 0)',
+      topFillColor2: 'rgba(0, 0, 0, 0)',
       bottomLineColor: '#ef4444',
-      bottomFillColor1: 'rgba(239, 68, 68, 0.04)',
-      bottomFillColor2: 'rgba(239, 68, 68, 0.28)',
+      bottomFillColor1: 'rgba(0, 0, 0, 0)',
+      bottomFillColor2: 'rgba(0, 0, 0, 0)',
       lineWidth: 2,
+      lineStyle: 0,
+      baseLineVisible: true,
+      baseLineColor: 'rgba(255, 255, 255, 0.20)',
+      baseLineWidth: 1,
+      baseLineStyle: 2,
+      crosshairMarkerVisible: true,
+      crosshairMarkerRadius: 4,
+      crosshairMarkerBorderColor: '#ffffff',
+      crosshairMarkerBorderWidth: 1.5,
+      crosshairMarkerBackgroundColor: '#0d0d0d',
+      priceLineVisible: true,
+      lastValueVisible: true,
     });
     this.baselineSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.06, bottom: 0.22 },
@@ -316,6 +328,10 @@ export class DualChartManager {
     const isCandles = style === 'candles';
     this.candleSeries.applyOptions({ visible: isCandles });
     this.baselineSeries.applyOptions({ visible: !isCandles });
+  }
+
+  getBasePrice() {
+    return this.basePrice ?? (this.candles.length ? this.candles[0].open : null);
   }
 
   _wireSync() {
@@ -446,7 +462,21 @@ export class DualChartManager {
 
     // Set TradingView Baseline (Red/Green Line) Series data
     if (this.candles.length > 0) {
-      const basePrice = this.candles[0].open;
+      let basePrice = this.candles[0].open;
+      if (resolution === '1m' || resolution === '1h') {
+        const last = this.candles[this.candles.length - 1];
+        const lastTs = typeof last.time === 'number' ? last.time : Math.floor(new Date(last.time).getTime() / 1000);
+        const lastDateStr = new Date(lastTs * 1000).toISOString().slice(0, 10);
+        const dayCandles = this.candles.filter((c) => {
+          const ts = typeof c.time === 'number' ? c.time : Math.floor(new Date(c.time).getTime() / 1000);
+          return new Date(ts * 1000).toISOString().slice(0, 10) === lastDateStr;
+        });
+        const regBar = dayCandles.find((c) => c.session === 'REG') || dayCandles[0];
+        if (regBar && Number.isFinite(regBar.open)) {
+          basePrice = regBar.open;
+        }
+      }
+      this.basePrice = basePrice;
       this.baselineSeries.applyOptions({
         baseValue: { type: 'price', price: basePrice },
       });
@@ -457,6 +487,7 @@ export class DualChartManager {
         }))
       );
     } else {
+      this.basePrice = null;
       this.baselineSeries.setData([]);
     }
 
