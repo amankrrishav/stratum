@@ -155,43 +155,37 @@
   background: transparent;
   border: 1px solid transparent;
   color: var(--ts);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  padding: 3px 8px;
+  padding: 3px 6px;
+  min-width: 26px;
+  height: 22px;
   border-radius: 3px;
   cursor: pointer;
   transition: all 120ms ease;
-  line-height: 1.3;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  opacity: 0.60;
 }
 
 .chart-mode-btn:hover {
-  color: var(--tp);
-  background: rgba(255, 255, 255, 0.04);
+  opacity: 0.95;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .chart-mode-btn.active {
+  opacity: 1;
   background: rgba(192, 132, 252, 0.16);
   border-color: var(--accent);
-  color: var(--tp);
-  box-shadow: 0 0 8px rgba(192, 132, 252, 0.15);
+  box-shadow: 0 0 8px rgba(192, 132, 252, 0.20);
 }
 
-.mode-rg-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #22c55e 50%, #ef4444 50%);
-  flex-shrink: 0;
-  box-shadow: 0 0 4px rgba(34, 197, 94, 0.4);
-}
-
-.chart-mode-btn.active .mode-rg-dot {
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.6);
+.mode-icon-svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
 }
 
 #loading-banner.visible {

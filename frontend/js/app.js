@@ -506,6 +506,10 @@ function wireControls() {
       charts.clearSelection();
     } else if ((e.key === 'r' || e.key === 'R') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
       charts.resetView();
+    } else if ((e.key === 'c' || e.key === 'C') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
+      if (modeCandlesBtn) modeCandlesBtn.click();
+    } else if ((e.key === 'l' || e.key === 'L') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
+      if (modeLineBtn) modeLineBtn.click();
     }
   });
 

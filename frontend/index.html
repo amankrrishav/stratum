@@ -104,8 +104,28 @@
 
       <!-- Top Right Corner Chart Mode Switcher -->
       <div class="chart-mode-overlay" id="chart-mode-overlay" role="group" aria-label="Chart Style">
-        <button type="button" class="chart-mode-btn active" data-mode="candles" id="mode-candles-btn" title="Japanese Candlestick Chart">CANDLES</button>
-        <button type="button" class="chart-mode-btn" data-mode="baseline" id="mode-line-btn" title="TradingView Red/Green Baseline Line Chart"><span class="mode-rg-dot"></span>LINE (R/G)</button>
+        <button type="button" class="chart-mode-btn active" data-mode="candles" id="mode-candles-btn" title="Candlestick Chart (C)" aria-label="Candlestick Chart">
+          <svg class="mode-icon-svg" viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+            <line x1="5.5" y1="2" x2="5.5" y2="16" stroke="#22c55e" stroke-width="1.3" stroke-linecap="round" />
+            <rect x="3.75" y="5" width="3.5" height="7" fill="#22c55e" rx="0.5" />
+            <line x1="12.5" y1="2" x2="12.5" y2="16" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" />
+            <rect x="10.75" y="7" width="3.5" height="6.5" fill="#ef4444" rx="0.5" />
+          </svg>
+        </button>
+        <button type="button" class="chart-mode-btn" data-mode="baseline" id="mode-line-btn" title="Baseline Zig-Zag Line Chart (L)" aria-label="Baseline Line Chart">
+          <svg class="mode-icon-svg" viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="mode-line-grad" x1="0" y1="18" x2="0" y2="0" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#ef4444" />
+                <stop offset="48%" stop-color="#ef4444" />
+                <stop offset="52%" stop-color="#22c55e" />
+                <stop offset="100%" stop-color="#22c55e" />
+              </linearGradient>
+            </defs>
+            <line x1="1.5" y1="9" x2="16.5" y2="9" stroke="rgba(255, 255, 255, 0.3)" stroke-width="1" stroke-dasharray="2 1.5" />
+            <path d="M2.5 13.5 L6.5 5 L11 11 L15.5 3.5" stroke="url(#mode-line-grad)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
 
       <div id="candle-chart-wrap">
