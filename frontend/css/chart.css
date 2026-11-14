@@ -46,6 +46,60 @@
   flex-shrink: 0;
 }
 
+.chart-title-cluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chart-prepost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--s2);
+  border: 1px solid var(--border);
+  color: var(--ts);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 7px;
+  height: 18px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: all 140ms ease;
+  user-select: none;
+}
+
+.chart-prepost-btn:hover {
+  border-color: var(--accent-b);
+  color: var(--tp);
+}
+
+.chart-prepost-btn.active {
+  background: rgba(192, 132, 252, 0.12);
+  border-color: var(--accent);
+  color: var(--tp);
+}
+
+.prepost-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tt);
+  transition: background 140ms ease;
+}
+
+.chart-prepost-btn.active .prepost-dot {
+  background: var(--accent);
+  box-shadow: 0 0 5px var(--accent);
+}
+
+.chart-prepost-btn.disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .chart-label .hint {
   color: var(--tt);
 }

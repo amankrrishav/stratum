@@ -7,7 +7,7 @@ import hashlib
 import random
 from zoneinfo import ZoneInfo
 
-from backend.bucketer import bucket_end_seconds
+from backend.bucketer import bucket_end_seconds, classify_market_session
 from backend.classifier import aggregate_bucket_classification, classify_prints, compute_bvc_series
 from backend.models import (
     BucketDetailOut,
@@ -229,6 +229,7 @@ def generate_demo_candles(
                 confidence=conf,  # type: ignore[arg-type]
                 programs=programs,
                 has_tick_data=b["has_tick"],
+                session=classify_market_session(b["time"], resolution),  # type: ignore[arg-type]
             )
         )
     return out

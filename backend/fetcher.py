@@ -429,7 +429,7 @@ class AlpacaFetcher:
         for b in raw_bars:
             dt_et = b.timestamp.astimezone(NY_TZ)
             mins = dt_et.hour * 60 + dt_et.minute
-            if 9 * 60 + 30 <= mins < 16 * 60:
+            if 4 * 60 <= mins < 20 * 60:
                 ts_sec = int(b.timestamp.timestamp())
                 formatted.append(
                     {

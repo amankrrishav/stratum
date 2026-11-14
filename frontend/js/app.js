@@ -37,6 +37,7 @@ const state = {
   pollErrors: 0,
   recoveryAttempted: false,
   forceRecoveryAttempted: false,
+  showExtendedHours: true,
 };
 
 const statusbar = new StatusBar();
@@ -47,6 +48,7 @@ const emptyMsg = document.getElementById('empty-chart-msg');
 const xhairEl = document.getElementById('xhair-readout');
 const titleEl = document.getElementById('candle-chart-title');
 const baselineHintEl = document.getElementById('oex-baseline-hint');
+const prepostBtn = document.getElementById('prepost-btn');
 const tickerInput = document.getElementById('ticker-input');
 const dropdownEl = document.getElementById('ticker-dropdown');
 const fetchPastBtn = document.getElementById('fetch-past-btn');
@@ -235,6 +237,25 @@ function scheduleBackgroundPoll(symbol) {
   state.pollTimer = setTimeout(tick, DP_POLL_MS);
 }
 
+function applyVisibleCandles({ preserveView = true } = {}) {
+  const isIntraday = state.resolution === '1m' || state.resolution === '1h';
+  if (prepostBtn) {
+    prepostBtn.classList.toggle('disabled', !isIntraday);
+    prepostBtn.classList.toggle('active', state.showExtendedHours && isIntraday);
+  }
+  const visible = (state.showExtendedHours || !isIntraday)
+    ? state.candles
+    : state.candles.filter((c) => c.session === 'REG');
+
+  emptyMsg.classList.toggle('visible', visible.length === 0);
+  return charts.setData(
+    visible,
+    state.resolution,
+    state.selectedTime,
+    { preserveView: preserveView && visible.length > 0 }
+  );
+}
+
 async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
   const reqId = ++state.requestSeq;
   if (!quiet) {
@@ -260,13 +281,7 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
       detailPane.close();
     }
 
-    emptyMsg.classList.toggle('visible', state.candles.length === 0);
-    const meanBaseline = charts.setData(
-      state.candles,
-      state.resolution,
-      state.selectedTime,
-      { preserveView: quiet && state.candles.length > 0 }
-    );
+    const meanBaseline = applyVisibleCandles({ preserveView: quiet && state.candles.length > 0 });
     const effNot = data.effective_min_notional != null
       ? (data.effective_min_notional >= 1e6 ? `$${(data.effective_min_notional / 1e6).toFixed(2)}M` : `$${Math.round(data.effective_min_notional / 1e3)}K`)
       : '$200K';
@@ -493,6 +508,14 @@ function wireControls() {
 
   document.getElementById('reset-zoom-btn').addEventListener('click', () => charts.resetView());
   fetchPastBtn.addEventListener('click', () => runBackfill(5));
+
+  if (prepostBtn) {
+    prepostBtn.addEventListener('click', () => {
+      if (state.resolution !== '1m' && state.resolution !== '1h') return;
+      state.showExtendedHours = !state.showExtendedHours;
+      applyVisibleCandles({ preserveView: false });
+    });
+  }
 }
 
 async function init() {

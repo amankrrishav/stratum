@@ -73,6 +73,21 @@ def is_auction_window(ts_sec: int, resolution: str) -> bool:
     return (9 * 60 + 30 <= mins < 9 * 60 + 45) or (15 * 60 + 45 <= mins < 16 * 60)
 
 
+def classify_market_session(ts_sec: int, resolution: str) -> str:
+    """Classify intraday candle as PRE (04:00-09:30 ET), REG (09:30-16:00 ET), or POST (16:00-20:00 ET)."""
+    if resolution not in ("1m", "1h"):
+        return "REG"
+    dt = datetime.fromtimestamp(ts_sec, tz=NY_TZ)
+    mins = dt.hour * 60 + dt.minute
+    if 4 * 60 <= mins < 9 * 60 + 30:
+        return "PRE"
+    if 9 * 60 + 30 <= mins < 16 * 60:
+        return "REG"
+    if 16 * 60 <= mins < 20 * 60:
+        return "POST"
+    return "REG"
+
+
 def filter_institutional_prints(
     prints: list[RawTrade],
     min_size: float,
@@ -597,6 +612,7 @@ def build_candles_with_meta(
                 confidence=confidence,  # type: ignore[arg-type]
                 programs=programs,
                 has_tick_data=bool(b["has_tick_data"]),
+                session=classify_market_session(t_sec, resolution),  # type: ignore[arg-type]
             )
         )
 

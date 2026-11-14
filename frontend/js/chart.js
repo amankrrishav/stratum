@@ -5,12 +5,42 @@ const PURPLE_BORDER = 'rgba(192, 132, 252, 0.45)';
 const PURPLE_BORDER_SELECTED = '#c084fc';
 
 class DarkPoolOverlayRenderer {
-  constructor(items) {
+  constructor(items, casings = []) {
     this._items = items;
+    this._casings = casings;
   }
 
   draw(target) {
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+      // 1. Session Casings (Pre & Post Market minimal casing & background tint)
+      for (const c of this._casings) {
+        const left = Math.round(c.startX);
+        const w = Math.max(2, Math.round(c.endX - c.startX));
+
+        // Subtle dark slate casing fill
+        context.fillStyle = 'rgba(20, 26, 42, 0.44)';
+        context.fillRect(left, 0, w, mediaSize.height);
+
+        // Faint border lines to mark session start/end
+        context.strokeStyle = 'rgba(129, 140, 248, 0.22)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(left + 0.5, 0);
+        context.lineTo(left + 0.5, mediaSize.height);
+        context.moveTo(left + w - 0.5, 0);
+        context.lineTo(left + w - 0.5, mediaSize.height);
+        context.stroke();
+
+        // Discreet monospace session tag at the top
+        if (c.label && w >= 32) {
+          context.font = '8px "JetBrains Mono", "Courier New", monospace';
+          context.textAlign = 'left';
+          context.fillStyle = 'rgba(148, 163, 184, 0.55)';
+          context.fillText(c.label, left + 4, 11);
+        }
+      }
+
+      // 2. Dark pool prints overlay
       for (const item of this._items) {
         const halfW = item.width / 2;
         const left = Math.round(item.x - halfW);
@@ -43,18 +73,20 @@ class DarkPoolOverlayPaneView {
   constructor(primitive) {
     this._primitive = primitive;
     this._items = [];
+    this._casings = [];
   }
 
   zOrder() {
     return 'bottom';
   }
 
-  update(items) {
+  update(items, casings = []) {
     this._items = items;
+    this._casings = casings;
   }
 
   renderer() {
-    return new DarkPoolOverlayRenderer(this._items);
+    return new DarkPoolOverlayRenderer(this._items, this._casings);
   }
 }
 
@@ -65,6 +97,7 @@ class DarkPoolOverlayPrimitive {
     this._requestUpdate = null;
     this._paneView = new DarkPoolOverlayPaneView(this);
     this._zones = [];
+    this._candles = [];
     this._selectedTime = null;
   }
 
@@ -80,9 +113,10 @@ class DarkPoolOverlayPrimitive {
     this._requestUpdate = null;
   }
 
-  setZones(zones, selectedTime = null) {
+  setZones(zones, selectedTime = null, candles = null) {
     this._zones = zones || [];
     this._selectedTime = selectedTime;
+    if (candles) this._candles = candles;
     if (this._requestUpdate) this._requestUpdate();
   }
 
@@ -96,8 +130,55 @@ class DarkPoolOverlayPrimitive {
     const ts = this._chart.timeScale();
     const barSpacing = ts.options().barSpacing || 8;
     const width = Math.max(4, barSpacing * 0.86);
-    const items = [];
+    const halfW = width / 2;
 
+    // 1. Compute Pre/Post Market casings
+    const casingItems = [];
+    if (this._candles && this._candles.length) {
+      let curSess = null;
+      let startIdx = -1;
+      const segments = [];
+      for (let i = 0; i < this._candles.length; i++) {
+        const sess = this._candles[i].session;
+        if (sess === 'PRE' || sess === 'POST') {
+          if (curSess !== sess) {
+            if (curSess !== null && startIdx !== -1) {
+              segments.push({ sess: curSess, start: startIdx, end: i - 1 });
+            }
+            curSess = sess;
+            startIdx = i;
+          }
+        } else {
+          if (curSess !== null && startIdx !== -1) {
+            segments.push({ sess: curSess, start: startIdx, end: i - 1 });
+            curSess = null;
+            startIdx = -1;
+          }
+        }
+      }
+      if (curSess !== null && startIdx !== -1) {
+        segments.push({ sess: curSess, start: startIdx, end: this._candles.length - 1 });
+      }
+
+      for (const seg of segments) {
+        const t1 = this._candles[seg.start].time;
+        const t2 = this._candles[seg.end].time;
+        const x1 = ts.timeToCoordinate(t1);
+        const x2 = ts.timeToCoordinate(t2);
+        if (x1 === null && x2 === null) continue;
+        const startX = (x1 !== null ? x1 : -100) - halfW;
+        const endX = (x2 !== null ? x2 : 20000) + halfW;
+        casingItems.push({
+          startX: Math.min(startX, endX),
+          endX: Math.max(startX, endX),
+          session: seg.sess,
+          label: seg.sess === 'PRE' ? 'PRE-MKT' : 'POST-MKT',
+        });
+      }
+    }
+
+    // 2. Compute dark pool anomalous zones
+    const items = [];
     for (const z of this._zones) {
       const x = ts.timeToCoordinate(z.time);
       if (x === null || Number.isNaN(x)) continue;
@@ -125,7 +206,7 @@ class DarkPoolOverlayPrimitive {
         selected: z.time === this._selectedTime,
       });
     }
-    this._paneView.update(items);
+    this._paneView.update(items, casingItems);
   }
 
   paneViews() {
@@ -306,25 +387,55 @@ export class DualChartManager {
     });
 
     this.candleSeries.setData(
-      this.candles.map((c) => ({
-        time: c.time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }))
+      this.candles.map((c) => {
+        const isExt = c.session === 'PRE' || c.session === 'POST';
+        const isUp = c.close >= c.open;
+        if (isExt) {
+          const bodyColor = isUp ? 'rgba(34, 197, 94, 0.42)' : 'rgba(239, 68, 68, 0.42)';
+          const wickColor = isUp ? 'rgba(34, 197, 94, 0.48)' : 'rgba(239, 68, 68, 0.48)';
+          return {
+            time: c.time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+            color: bodyColor,
+            borderColor: bodyColor,
+            wickColor: wickColor,
+          };
+        }
+        const bodyColor = isUp ? '#22c55e' : '#ef4444';
+        return {
+          time: c.time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          color: bodyColor,
+          borderColor: bodyColor,
+          wickColor: bodyColor,
+        };
+      })
     );
 
     this.volumeSeries.setData(
-      this.candles.map((c) => ({
-        time: c.time,
-        value: Number.isFinite(c.volume) ? c.volume : 0,
-        color: c.flagged
-          ? 'rgba(192, 132, 252, 0.55)'
-          : c.close >= c.open
-            ? 'rgba(34, 197, 94, 0.34)'
-            : 'rgba(239, 68, 68, 0.34)',
-      }))
+      this.candles.map((c) => {
+        const isExt = c.session === 'PRE' || c.session === 'POST';
+        const isUp = c.close >= c.open;
+        let col;
+        if (c.flagged) {
+          col = isExt ? 'rgba(192, 132, 252, 0.40)' : 'rgba(192, 132, 252, 0.65)';
+        } else if (isUp) {
+          col = isExt ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 197, 94, 0.38)';
+        } else {
+          col = isExt ? 'rgba(239, 68, 68, 0.16)' : 'rgba(239, 68, 68, 0.38)';
+        }
+        return {
+          time: c.time,
+          value: Number.isFinite(c.volume) ? c.volume : 0,
+          color: col,
+        };
+      })
     );
 
     this.oexSeries.setData(
@@ -359,7 +470,7 @@ export class DualChartManager {
     }
 
     const flaggedZones = this.candles.filter((c) => c.flagged);
-    this.overlay.setZones(flaggedZones, selectedTime);
+    this.overlay.setZones(flaggedZones, selectedTime, this.candles);
 
     if (!preserveView || !hadCandles) {
       this.resetView();

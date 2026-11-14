@@ -79,6 +79,7 @@ class CandleBucketOut(BaseModel):
     confidence: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = None
     programs: int = 0
     has_tick_data: bool = False
+    session: Literal["PRE", "REG", "POST"] = "REG"
 
 
 class ClassifiedPrintOut(BaseModel):
