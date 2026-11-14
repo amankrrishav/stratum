@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
+import time
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -20,6 +21,7 @@ from backend.bucketer import (
     resolve_effective_notional,
     resolve_effective_stale_ms,
     select_priority_prints,
+    summarize_ticker_footprint,
 )
 from backend.cache import CacheStore
 from backend.classifier import (
@@ -38,6 +40,7 @@ from backend.models import (
     FetchResponseOut,
     MacroResponseOut,
     StatusOut,
+    TickerProfileOut,
 )
 
 
@@ -203,6 +206,88 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/macro", response_model=MacroResponseOut)
     def get_macro() -> dict:
         return fetcher.get_macro_benchmarks()
+
+    @app.get("/api/ticker-profile", response_model=TickerProfileOut)
+    def get_ticker_profile(symbol: str = Query(..., min_length=1, max_length=12)) -> TickerProfileOut:
+        sym = symbol.upper().strip()
+        if not sym:
+            raise HTTPException(status_code=400, detail="Invalid symbol")
+
+        ext = fetcher.get_ticker_profile(sym)
+        assets = cache.get_assets_by_symbols([sym])
+        asset = assets[0] if assets else {}
+
+        footprint = summarize_ticker_footprint(cache, sym, spot_price=ext.get("price"))
+        price = ext.get("price")
+        prev_close = ext.get("prev_close")
+        change = ext.get("change")
+        change_pct = ext.get("change_pct")
+        day_high = ext.get("day_high")
+        day_low = ext.get("day_low")
+        day_volume = ext.get("day_volume")
+
+        # Fallback OHLCV from SQLite daily_bars when Yahoo spot is unavailable
+        if price is None or day_volume is None:
+            now_sec = int(time.time())
+            dbars = cache.get_daily_bars(sym, now_sec - 40 * 86400, now_sec + 86400)
+            if dbars:
+                last_b = dbars[-1]
+                price = price if price is not None else round(float(last_b["close"]), 4)
+                day_high = day_high if day_high is not None else round(float(last_b["high"]), 4)
+                day_low = day_low if day_low is not None else round(float(last_b["low"]), 4)
+                day_volume = day_volume if day_volume is not None else float(last_b["volume"])
+                if prev_close is None and len(dbars) >= 2:
+                    prev_close = round(float(dbars[-2]["close"]), 4)
+                if change is None and price is not None and prev_close not in (None, 0.0):
+                    change = round(price - prev_close, 4)
+                    change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+
+        adv_vol_20d = footprint["adv_vol_20d"]
+        rvol = (
+            round(float(day_volume) / float(adv_vol_20d), 2)
+            if (day_volume is not None and adv_vol_20d and adv_vol_20d > 0)
+            else None
+        )
+        vwap = footprint["vwap"]
+        vwap_dist_pct = (
+            round(((price - vwap) / vwap) * 100.0, 2)
+            if (price is not None and vwap and vwap > 0)
+            else None
+        )
+
+        return TickerProfileOut(
+            symbol=sym,
+            name=ext.get("name") or str(asset.get("name") or sym),
+            exchange=ext.get("exchange") or str(asset.get("exchange") or ""),
+            sector=ext.get("sector") or "",
+            industry=ext.get("industry") or "",
+            quote_type=ext.get("quote_type") or "",
+            price=price,
+            prev_close=prev_close,
+            change=change,
+            change_pct=change_pct,
+            day_high=day_high,
+            day_low=day_low,
+            day_volume=day_volume,
+            adv_vol_20d=adv_vol_20d,
+            adv_dollars_20d=footprint["adv_dollars_20d"],
+            rvol=rvol,
+            vwap=vwap,
+            vwap_dist_pct=vwap_dist_pct,
+            w52_high=ext.get("w52_high") if ext.get("w52_high") is not None else footprint["w52_high"],
+            w52_low=ext.get("w52_low") if ext.get("w52_low") is not None else footprint["w52_low"],
+            oex_pct_session=footprint["oex_pct_session"],
+            oex_volume_session=footprint["oex_volume_session"],
+            total_volume_session=footprint["total_volume_session"],
+            buy_pct=footprint["buy_pct"],
+            sell_pct=footprint["sell_pct"],
+            unknown_pct=footprint["unknown_pct"],
+            net_side=footprint["net_side"],
+            top_levels=footprint["top_levels"],
+            news=ext.get("news") or [],
+            source=ext.get("source") or "unavailable",
+            updated_at=int(ext.get("updated_at") or time.time()),
+        )
 
     @app.get("/api/candles", response_model=CandlesResponseOut)
     def get_candles(

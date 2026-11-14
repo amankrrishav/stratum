@@ -248,6 +248,8 @@ class AlpacaFetcher:
         self._probed_lock = threading.Lock()
         self._macro_lock = threading.Lock()
         self._macro_cache: Optional[tuple[float, dict]] = None
+        self._profile_lock = threading.Lock()
+        self._profile_cache: dict[str, tuple[float, dict]] = {}
 
     def get_fetch_status(self, symbol: str) -> tuple[bool, str]:
         """Return (fetch_in_progress, status_message) accurately even while queued or after error."""
@@ -1002,3 +1004,212 @@ class AlpacaFetcher:
         with self._macro_lock:
             self._macro_cache = (time.monotonic(), payload)
         return payload
+
+    def get_ticker_profile(self, symbol: str, ttl_seconds: int = 60) -> dict:
+        """Fetch live price, 52W range, company profile, and news via public Yahoo endpoints with cache fallback."""
+        sym = symbol.upper().strip()
+        now_mono = time.monotonic()
+        with self._profile_lock:
+            cached_mem = self._profile_cache.get(sym)
+            if cached_mem and (now_mono - cached_mem[0]) < ttl_seconds:
+                return cached_mem[1]
+
+        headers = {"User-Agent": "Mozilla/5.0"}
+        chart_json: Optional[dict] = None
+        search_json: Optional[dict] = None
+
+        def _get_chart(client: httpx.Client) -> Optional[dict]:
+            try:
+                r = client.get(
+                    f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+                    params={"range": "5d", "interval": "1d"},
+                )
+                return r.json() if r.status_code == 200 else None
+            except Exception as exc:
+                logger.debug("Profile chart fetch failed for %s: %s", sym, exc)
+                return None
+
+        def _get_search(client: httpx.Client) -> Optional[dict]:
+            try:
+                r = client.get(
+                    "https://query1.finance.yahoo.com/v1/finance/search",
+                    params={"q": sym, "quotesCount": 4, "newsCount": 8},
+                )
+                return r.json() if r.status_code == 200 else None
+            except Exception as exc:
+                logger.debug("Profile search fetch failed for %s: %s", sym, exc)
+                return None
+
+        try:
+            with httpx.Client(timeout=4.5, headers=headers) as client:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    f_chart = pool.submit(_get_chart, client)
+                    f_search = pool.submit(_get_search, client)
+                    chart_json = f_chart.result()
+                    search_json = f_search.result()
+        except Exception as exc:
+            logger.warning("Ticker profile batch fetch failed for %s: %s", sym, exc)
+
+        parsed = parse_yahoo_ticker_profile(sym, chart_json, search_json)
+        meta_key = f"ticker_profile_{sym}"
+        persisted = self.cache.get_meta(meta_key, max_age_sec=86400 * 7) or {}
+
+        if parsed is not None:
+            source = "live"
+            updated_at = int(time.time())
+            parsed["source"] = source
+            parsed["updated_at"] = updated_at
+            self.cache.set_meta(meta_key, parsed)
+            payload = parsed
+        elif persisted:
+            payload = dict(persisted)
+            payload["source"] = "cached"
+        else:
+            payload = {
+                "symbol": sym,
+                "name": "",
+                "exchange": "",
+                "sector": "",
+                "industry": "",
+                "quote_type": "",
+                "price": None,
+                "prev_close": None,
+                "change": None,
+                "change_pct": None,
+                "day_high": None,
+                "day_low": None,
+                "day_volume": None,
+                "w52_high": None,
+                "w52_low": None,
+                "news": [],
+                "source": "unavailable",
+                "updated_at": int(time.time()),
+            }
+
+        with self._profile_lock:
+            if len(self._profile_cache) >= 120:
+                self._profile_cache.clear()
+            self._profile_cache[sym] = (time.monotonic(), payload)
+        return payload
+
+
+def parse_yahoo_ticker_profile(
+    symbol: str,
+    chart_payload: Optional[dict],
+    search_payload: Optional[dict],
+) -> Optional[dict]:
+    """Extract live quote, 52W range, company sector/industry, and headlines from Yahoo payloads."""
+    sym = symbol.upper().strip()
+    price = prev_close = day_high = day_low = day_volume = w52_high = w52_low = None
+    name = exchange = sector = industry = quote_type = ""
+
+    if isinstance(chart_payload, dict):
+        results = (chart_payload.get("chart") or {}).get("result") or []
+        if results:
+            res = results[0]
+            meta = res.get("meta") or {}
+            quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+            closes = [float(c) for c in (quote.get("close") or []) if c is not None]
+            vols = [float(v) for v in (quote.get("volume") or []) if v is not None]
+            highs = [float(h) for h in (quote.get("high") or []) if h is not None]
+            lows = [float(l) for l in (quote.get("low") or []) if l is not None]
+
+            raw_price = meta.get("regularMarketPrice")
+            if raw_price is not None:
+                price = round(float(raw_price), 4)
+            elif closes:
+                price = round(closes[-1], 4)
+
+            if len(closes) >= 2:
+                prev_close = round(closes[-2], 4)
+            elif meta.get("chartPreviousClose") is not None:
+                prev_close = round(float(meta["chartPreviousClose"]), 4)
+
+            day_high = (
+                round(float(meta["regularMarketDayHigh"]), 4)
+                if meta.get("regularMarketDayHigh") is not None
+                else (round(highs[-1], 4) if highs else None)
+            )
+            day_low = (
+                round(float(meta["regularMarketDayLow"]), 4)
+                if meta.get("regularMarketDayLow") is not None
+                else (round(lows[-1], 4) if lows else None)
+            )
+            day_volume = (
+                float(meta["regularMarketVolume"])
+                if meta.get("regularMarketVolume") is not None
+                else (vols[-1] if vols else None)
+            )
+            w52_high = (
+                round(float(meta["fiftyTwoWeekHigh"]), 4)
+                if meta.get("fiftyTwoWeekHigh") is not None
+                else None
+            )
+            w52_low = (
+                round(float(meta["fiftyTwoWeekLow"]), 4)
+                if meta.get("fiftyTwoWeekLow") is not None
+                else None
+            )
+            name = str(meta.get("longName") or meta.get("shortName") or "")
+            exchange = str(meta.get("fullExchangeName") or meta.get("exchangeName") or "")
+            quote_type = str(meta.get("instrumentType") or "")
+
+    news_items: list[dict] = []
+    if isinstance(search_payload, dict):
+        quotes = search_payload.get("quotes") or []
+        exact = next(
+            (q for q in quotes if str(q.get("symbol") or "").upper() == sym),
+            quotes[0] if quotes else None,
+        )
+        if exact:
+            name = name or str(exact.get("longname") or exact.get("shortname") or "")
+            exchange = str(exact.get("exchDisp") or exchange or "")
+            sector = str(exact.get("sectorDisp") or exact.get("sector") or "")
+            industry = str(exact.get("industryDisp") or exact.get("industry") or "")
+            quote_type = str(exact.get("typeDisp") or quote_type or "")
+
+        raw_news = search_payload.get("news") or []
+        # Prefer headlines explicitly tagged with this ticker, then backfill remaining returned headlines
+        tagged = [n for n in raw_news if sym in (n.get("relatedTickers") or [])]
+        others = [n for n in raw_news if n not in tagged]
+        for n in (tagged + others)[:5]:
+            title = str(n.get("title") or "").strip()
+            if not title:
+                continue
+            news_items.append(
+                {
+                    "title": title,
+                    "publisher": str(n.get("publisher") or ""),
+                    "link": str(n.get("link") or ""),
+                    "published_at": int(n["providerPublishTime"]) if n.get("providerPublishTime") else None,
+                }
+            )
+
+    if price is None and not name and not news_items:
+        return None
+
+    change = round(price - prev_close, 4) if (price is not None and prev_close not in (None, 0.0)) else None
+    change_pct = (
+        round(((price - prev_close) / prev_close) * 100.0, 2)
+        if (change is not None and prev_close)
+        else None
+    )
+
+    return {
+        "symbol": sym,
+        "name": name,
+        "exchange": exchange,
+        "sector": sector,
+        "industry": industry,
+        "quote_type": quote_type,
+        "price": price,
+        "prev_close": prev_close,
+        "change": change,
+        "change_pct": change_pct,
+        "day_high": day_high,
+        "day_low": day_low,
+        "day_volume": day_volume,
+        "w52_high": w52_high,
+        "w52_low": w52_low,
+        "news": news_items,
+    }

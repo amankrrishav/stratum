@@ -47,6 +47,10 @@ export function fetchMacro() {
   return request('/api/macro');
 }
 
+export function fetchTickerProfile(symbol) {
+  return request(`/api/ticker-profile?symbol=${encodeURIComponent(symbol)}`);
+}
+
 export function searchTickers(query = '', limit = 15) {
   return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`);
 }

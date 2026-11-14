@@ -156,3 +156,50 @@ def test_status_reports_queued_symbol_in_progress(tmp_path: Path):
             fetcher._symbol_messages.pop("NBIS", None)
 
 
+def test_ticker_profile_endpoint(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    mock_profile = {
+        "symbol": "NVDA",
+        "name": "NVIDIA Corporation",
+        "exchange": "NMS",
+        "sector": "Technology",
+        "industry": "Semiconductors",
+        "quote_type": "EQUITY",
+        "price": 142.50,
+        "prev_close": 140.00,
+        "change": 2.50,
+        "change_pct": 1.79,
+        "day_high": 144.00,
+        "day_low": 139.80,
+        "day_volume": 42000000.0,
+        "w52_high": 150.00,
+        "w52_low": 45.00,
+        "news": [
+            {
+                "id": "news-1",
+                "title": "NVIDIA Launches Next-Gen Architecture",
+                "publisher": "Reuters",
+                "link": "https://example.com/news1",
+                "publish_time": 1794400000,
+            }
+        ],
+        "source": "live",
+        "updated_at": 1794407500,
+    }
+    with patch.object(app.state.fetcher, "get_ticker_profile", return_value=mock_profile):
+        res = client.get("/api/ticker-profile", params={"symbol": "NVDA"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["symbol"] == "NVDA"
+    assert body["name"] == "NVIDIA Corporation"
+    assert body["price"] == 142.50
+    assert body["change_pct"] == 1.79
+    assert body["sector"] == "Technology"
+    assert len(body["news"]) == 1
+    assert body["news"][0]["publisher"] == "Reuters"
+    assert "top_levels" in body
+    assert "oex_pct_session" in body
+
+
+

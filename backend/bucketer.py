@@ -640,3 +640,156 @@ def build_candles(
         cluster_window_sec=cluster_window_sec,
     )
     return candles
+
+
+def _price_cluster_step(ref_price: float) -> float:
+    if ref_price <= 0:
+        return 0.10
+    if ref_price < 15.0:
+        return 0.05
+    if ref_price < 60.0:
+        return 0.25
+    if ref_price < 250.0:
+        return 0.50
+    return 1.00
+
+
+def summarize_ticker_footprint(
+    cache: CacheStore,
+    symbol: str,
+    spot_price: Optional[float] = None,
+) -> dict:
+    """Compute local 20d ADV, 52W range, VWAP, OEX% footprint, net side, and top dark-pool price clusters."""
+    sym = symbol.upper().strip()
+    now_sec = int(datetime.now(timezone.utc).timestamp())
+    daily_bars = cache.get_daily_bars(sym, now_sec - 375 * 86400, now_sec + 86400)
+
+    w52_high = max((float(b["high"]) for b in daily_bars), default=None)
+    w52_low = min((float(b["low"]) for b in daily_bars), default=None)
+    tail_20 = daily_bars[-20:]
+    adv_vol_20d = (sum(float(b["volume"]) for b in tail_20) / len(tail_20)) if tail_20 else None
+    adv_dollars_20d = (
+        sum(float(b["close"]) * float(b["volume"]) for b in tail_20) / len(tail_20)
+        if tail_20
+        else None
+    )
+
+    latest_daily = daily_bars[-1] if daily_bars else None
+    vwap = float(latest_daily["vwap"]) if (latest_daily and (latest_daily.get("vwap") or 0) > 0) else None
+    ref_price = spot_price or (float(latest_daily["close"]) if latest_daily else None)
+
+    # Latest cached tick session footprint (up to last 7 calendar days to capture latest trading session)
+    tick_rows = cache.get_minute_buckets(sym, now_sec - 7 * 86400, now_sec + 86400)
+    if tick_rows:
+        latest_day_et = datetime.fromtimestamp(int(tick_rows[-1]["ts_min"]), tz=NY_TZ).date()
+        session_ticks = [
+            r for r in tick_rows
+            if datetime.fromtimestamp(int(r["ts_min"]), tz=NY_TZ).date() == latest_day_et
+        ]
+        if vwap is None:
+            tot_v = sum(float(r["total_vol"]) for r in session_ticks)
+            tot_vw = sum(float(r["vwap_num"]) for r in session_ticks)
+            if tot_v > 0 and tot_vw > 0:
+                vwap = round(tot_vw / tot_v, 4)
+        oex_vol_session = sum(float(r["oex_vol"]) for r in session_ticks)
+        total_vol_session = sum(float(r["total_vol"]) for r in session_ticks)
+        start_ns = int(session_ticks[0]["ts_min"]) * 1_000_000_000
+        end_ns = (int(session_ticks[-1]["ts_min"]) + 60) * 1_000_000_000
+    else:
+        oex_vol_session = 0.0
+        total_vol_session = 0.0
+        start_ns = (now_sec - 3 * 86400) * 1_000_000_000
+        end_ns = (now_sec + 86400) * 1_000_000_000
+
+    oex_pct_session = (
+        round((oex_vol_session / total_vol_session) * 100.0, 2)
+        if total_vol_session > 0
+        else None
+    )
+
+    prints = cache.get_oex_prints(sym, start_ns, end_ns)
+    quotes = cache.get_quotes_range(sym, start_ns - 5_000_000_000, end_ns) if prints else []
+    stale_eff = estimate_adaptive_stale_ms(quotes, 500.0) if quotes else 500.0
+    classified, _ = classify_prints(prints, quotes, stale_ms=stale_eff) if prints else ([], [])
+
+    if classified:
+        summary = aggregate_bucket_classification(classified)
+        buy_pct = float(summary["buy_pct"])
+        sell_pct = float(summary["sell_pct"])
+        unknown_pct = float(summary["unk_pct"])
+        net_side = summary.get("side") or "UNKNOWN"
+    else:
+        buy_pct = 0.0
+        sell_pct = 0.0
+        unknown_pct = 0.0
+        net_side = "UNKNOWN"
+
+    # Build top dark-pool price clusters from classified prints (weighted by OEX share volume)
+    top_levels: list[dict] = []
+    if classified:
+        step = _price_cluster_step(ref_price or classified[0].price)
+        buckets: dict[float, dict] = {}
+        total_clustered_vol = 0.0
+        for p in classified:
+            if p.retail_subpenny:
+                continue
+            lvl = round(round(p.price / step) * step, 2)
+            entry = buckets.get(lvl)
+            if entry is None:
+                entry = {
+                    "price": lvl,
+                    "oex_volume": 0.0,
+                    "notional": 0.0,
+                    "prints_count": 0,
+                    "buy_vol": 0.0,
+                    "sell_vol": 0.0,
+                }
+                buckets[lvl] = entry
+            entry["oex_volume"] += p.size
+            entry["notional"] += p.price * p.size
+            entry["prints_count"] += 1
+            total_clustered_vol += p.size
+            if p.final_side == "BUY":
+                entry["buy_vol"] += p.size
+            elif p.final_side == "SELL":
+                entry["sell_vol"] += p.size
+
+        ranked = sorted(buckets.values(), key=lambda x: x["oex_volume"], reverse=True)[:5]
+        for entry in ranked:
+            known = entry["buy_vol"] + entry["sell_vol"]
+            if known <= 0:
+                lvl_side = "UNKNOWN"
+            elif (entry["buy_vol"] / known) >= 0.60:
+                lvl_side = "BUY"
+            elif (entry["sell_vol"] / known) >= 0.60:
+                lvl_side = "SELL"
+            else:
+                lvl_side = "MIXED"
+            top_levels.append(
+                {
+                    "price": entry["price"],
+                    "oex_volume": round(entry["oex_volume"], 2),
+                    "notional": round(entry["notional"], 2),
+                    "prints_count": entry["prints_count"],
+                    "share_pct": round((entry["oex_volume"] / total_clustered_vol) * 100.0, 1)
+                    if total_clustered_vol > 0
+                    else 0.0,
+                    "side": lvl_side,
+                }
+            )
+
+    return {
+        "w52_high": round(w52_high, 4) if w52_high is not None else None,
+        "w52_low": round(w52_low, 4) if w52_low is not None else None,
+        "adv_vol_20d": round(adv_vol_20d, 1) if adv_vol_20d is not None else None,
+        "adv_dollars_20d": round(adv_dollars_20d, 2) if adv_dollars_20d is not None else None,
+        "vwap": round(vwap, 4) if vwap is not None else None,
+        "oex_pct_session": oex_pct_session,
+        "oex_volume_session": round(oex_vol_session, 2),
+        "total_volume_session": round(total_vol_session, 2),
+        "buy_pct": buy_pct,
+        "sell_pct": sell_pct,
+        "unknown_pct": unknown_pct,
+        "net_side": net_side,
+        "top_levels": top_levels,
+    }

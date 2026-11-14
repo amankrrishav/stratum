@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="./css/layout.css">
   <link rel="stylesheet" href="./css/chart.css">
   <link rel="stylesheet" href="./css/detail.css">
+  <link rel="stylesheet" href="./css/ticker_panel.css">
   <link rel="stylesheet" href="./css/settings.css">
 </head>
 <body>
@@ -158,6 +159,82 @@
           Lee-Ready is ~75–85% accurate on lit trades and lower on dark prints.
           FINRA off-exchange prints can be reported late; 1m placement is approximate.
           Flagged areas show past volume anomalies, never future price direction.
+        </div>
+      </div>
+    </aside>
+
+    <!-- 25% RIGHT-SIDE TICKER PANEL -->
+    <aside id="ticker-panel" aria-label="Ticker Overview Panel">
+      <div class="tp-head">
+        <div class="tp-head-top">
+          <span class="tp-sym" id="tp-symbol">NVDA</span>
+          <span class="tp-exch" id="tp-exchange">US</span>
+        </div>
+        <div class="tp-name" id="tp-name">Loading company profile…</div>
+        <div class="tp-sector-line" id="tp-sector">—</div>
+        <div class="tp-price-row">
+          <span class="tp-price" id="tp-price">—</span>
+          <span class="tp-chg flat" id="tp-chg">—</span>
+        </div>
+      </div>
+
+      <div class="tp-section">
+        <div class="tp-sec-title">
+          <span>Session &amp; Fundamentals</span>
+          <span class="tp-sec-badge" id="tp-source">—</span>
+        </div>
+        <div class="tp-grid">
+          <div><div class="tp-kv-k">Day High / Low</div><div class="tp-kv-v" id="tp-day-hl">—</div></div>
+          <div><div class="tp-kv-k">Day Vol / RVOL</div><div class="tp-kv-v" id="tp-vol-rvol">—</div></div>
+          <div><div class="tp-kv-k">20d Avg Vol</div><div class="tp-kv-v" id="tp-adv">—</div></div>
+          <div><div class="tp-kv-k">VWAP Dist</div><div class="tp-kv-v" id="tp-vwap">—</div></div>
+        </div>
+        <div class="tp-range-wrap">
+          <div class="tp-range-labels">
+            <span id="tp-52w-low">52W L: —</span>
+            <span id="tp-52w-high">52W H: —</span>
+          </div>
+          <div class="tp-range-track">
+            <div class="tp-range-fill" id="tp-52w-fill" style="width:0%"></div>
+            <div class="tp-range-dot" id="tp-52w-dot" style="left:0%;display:none"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tp-section">
+        <div class="tp-sec-title">
+          <span>Dark Pool Footprint</span>
+          <span class="tp-sec-badge" id="tp-dp-flagged">0 FLAGGED</span>
+        </div>
+        <div class="tp-grid">
+          <div><div class="tp-kv-k">Session OEX %</div><div class="tp-kv-v accent" id="tp-dp-oex-pct">—</div></div>
+          <div><div class="tp-kv-k">OEX Volume</div><div class="tp-kv-v" id="tp-dp-oex-vol">—</div></div>
+        </div>
+        <div class="tp-dp-bar">
+          <div class="tp-dp-buy" id="tp-dp-buy-bar" style="width:0%"></div>
+          <div class="tp-dp-sell" id="tp-dp-sell-bar" style="width:0%"></div>
+          <div class="tp-dp-unk" id="tp-dp-unk-bar" style="width:100%"></div>
+        </div>
+        <div class="tp-dp-legend">
+          <span id="tp-dp-buy-txt">Buy 0%</span>
+          <span id="tp-dp-sell-txt">Sell 0%</span>
+          <span id="tp-dp-unk-txt">Unk 0%</span>
+        </div>
+        <div class="tp-sec-title" style="margin-top:4px;margin-bottom:4px">
+          <span>Top Dark Pool Levels</span>
+        </div>
+        <div class="tp-clusters-head">
+          <span>Price</span><span>OEX Vol</span><span>Notional</span><span style="text-align:right">Side</span>
+        </div>
+        <div id="tp-clusters-list"><div class="tp-empty">Waiting for tick prints…</div></div>
+      </div>
+
+      <div class="tp-section" style="border-bottom:none">
+        <div class="tp-sec-title">
+          <span>Latest News</span>
+        </div>
+        <div class="tp-news-list" id="tp-news-list">
+          <div class="tp-empty">Loading headlines…</div>
         </div>
       </div>
     </aside>

@@ -328,6 +328,7 @@
   flex: 1;
   overflow: hidden;
   min-height: 0;
+  position: relative;
 }
 
 /* ── STATUS BAR ────────────────────────────────────────────────────────────── */
@@ -368,5 +369,8 @@
   #body-row {
     flex-direction: column;
   }
+  #chart-pane {
+    flex: 1 1 auto;
+    width: 100%;
+  }
 }
-

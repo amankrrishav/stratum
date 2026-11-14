@@ -11,6 +11,7 @@ import { DetailPane } from './detail.js';
 import { MacroStrip } from './macro.js';
 import { SettingsPanel } from './settings.js';
 import { StatusBar } from './statusbar.js';
+import { TickerPanel } from './ticker_panel.js';
 
 const DEFAULT_TICKERS = ['NBIS', 'AAOI', 'AEHR', 'CRDO', 'APLD', 'COHR', 'VST', 'AVGO', 'NVDA'];
 
@@ -40,6 +41,7 @@ const state = {
 
 const statusbar = new StatusBar();
 const macroStrip = new MacroStrip((proxySym) => selectTicker(proxySym));
+const tickerPanel = new TickerPanel();
 const loadingBanner = document.getElementById('loading-banner');
 const emptyMsg = document.getElementById('empty-chart-msg');
 const xhairEl = document.getElementById('xhair-readout');
@@ -252,6 +254,7 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
     if (reqId !== state.requestSeq) return;
 
     state.candles = data.candles || [];
+    tickerPanel.updateFromCandles(state.symbol, state.candles);
     if (!quiet) {
       state.selectedTime = null;
       detailPane.close();
@@ -414,7 +417,9 @@ function selectTicker(sym) {
   state.symbol = clean;
   tickerInput.value = clean;
   macroStrip.setActiveSymbol(clean);
+  tickerPanel.setLoading(clean);
   loadTickerData();
+  tickerPanel.load(clean);
 }
 
 function wireControls() {
@@ -494,6 +499,7 @@ async function init() {
   wireControls();
   macroStrip.setActiveSymbol(state.symbol);
   macroStrip.start();
+  tickerPanel.setLoading(state.symbol);
   try {
     const defs = await fetchDefaults();
     if (Array.isArray(defs.tickers) && defs.tickers.length) {
@@ -501,10 +507,12 @@ async function init() {
       state.symbol = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
       tickerInput.value = state.symbol;
       macroStrip.setActiveSymbol(state.symbol);
+      tickerPanel.setLoading(state.symbol);
     }
   } catch (_) {
     // Fallback to hardcoded defaults if defaults endpoint temporarily unreachable
   }
+  tickerPanel.load(state.symbol);
   await loadTickerData();
 }
 

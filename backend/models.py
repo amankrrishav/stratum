@@ -212,3 +212,53 @@ class MacroResponseOut(BaseModel):
     updated_at: int
 
 
+class DarkPoolLevelOut(BaseModel):
+    price: float
+    oex_volume: float
+    notional: float
+    prints_count: int
+    share_pct: float = 0.0
+    side: Literal["BUY", "SELL", "MIXED", "UNKNOWN"] = "UNKNOWN"
+
+
+class NewsItemOut(BaseModel):
+    title: str
+    publisher: str = ""
+    link: str = ""
+    published_at: Optional[int] = None
+
+
+class TickerProfileOut(BaseModel):
+    symbol: str
+    name: str = ""
+    exchange: str = ""
+    sector: str = ""
+    industry: str = ""
+    quote_type: str = ""
+    price: Optional[float] = None
+    prev_close: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    day_high: Optional[float] = None
+    day_low: Optional[float] = None
+    day_volume: Optional[float] = None
+    adv_vol_20d: Optional[float] = None
+    adv_dollars_20d: Optional[float] = None
+    rvol: Optional[float] = None
+    vwap: Optional[float] = None
+    vwap_dist_pct: Optional[float] = None
+    w52_high: Optional[float] = None
+    w52_low: Optional[float] = None
+    oex_pct_session: Optional[float] = None
+    oex_volume_session: float = 0.0
+    total_volume_session: float = 0.0
+    buy_pct: float = 0.0
+    sell_pct: float = 0.0
+    unknown_pct: float = 0.0
+    net_side: Literal["BUY", "SELL", "MIXED", "UNKNOWN"] = "UNKNOWN"
+    top_levels: list[DarkPoolLevelOut] = []
+    news: list[NewsItemOut] = []
+    source: Literal["live", "cached", "unavailable"] = "live"
+    updated_at: int
+
+
