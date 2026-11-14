@@ -51,6 +51,10 @@ export function fetchTickerProfile(symbol) {
   return request(`/api/ticker-profile?symbol=${encodeURIComponent(symbol)}`);
 }
 
+export function fetchTickerIntel(symbol, force = false) {
+  return request(`/api/ticker-intel?symbol=${encodeURIComponent(symbol)}&force=${force}`);
+}
+
 export function searchTickers(query = '', limit = 15) {
   return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`);
 }

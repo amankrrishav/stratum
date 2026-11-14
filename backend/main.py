@@ -31,6 +31,7 @@ from backend.classifier import (
 from backend.config import DEFAULT_TICKERS, OFF_EXCHANGE_CODE, Settings, settings
 from backend.demo_data import generate_demo_bucket_detail, generate_demo_candles
 from backend.fetcher import AlpacaFetcher, ns_to_iso
+from backend.intelligence import IntelligenceService
 from backend.models import (
     BucketDetailOut,
     CandlesResponseOut,
@@ -48,6 +49,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     active_cfg = cfg or settings
     cache = CacheStore(active_cfg.db_path)
     fetcher = AlpacaFetcher(active_cfg, cache)
+    intel_service = IntelligenceService(cache, fetcher)
 
     app = FastAPI(
         title="Stratum API",
@@ -57,6 +59,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     app.state.settings = active_cfg
     app.state.cache = cache
     app.state.fetcher = fetcher
+    app.state.intel_service = intel_service
 
     app.add_middleware(
         CORSMiddleware,
@@ -295,6 +298,16 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             source=ext.get("source") or "unavailable",
             updated_at=int(ext.get("updated_at") or time.time()),
         )
+
+    @app.get("/api/ticker-intel")
+    def get_ticker_intel(
+        symbol: str = Query(..., min_length=1, max_length=12),
+        force: bool = False,
+    ) -> dict[str, Any]:
+        sym = symbol.upper().strip()
+        if not sym:
+            raise HTTPException(status_code=400, detail="Invalid symbol")
+        return intel_service.get_ticker_intelligence(sym, force_refresh=force)
 
     @app.get("/api/candles", response_model=CandlesResponseOut)
     def get_candles(

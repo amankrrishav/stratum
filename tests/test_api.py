@@ -205,4 +205,28 @@ def test_ticker_profile_endpoint(tmp_path: Path):
     assert "oex_pct_session" in body
 
 
+def test_ticker_intel_endpoint(tmp_path: Path):
+    cfg = Settings(
+        alpaca_api_key="",
+        alpaca_secret_key="",
+        cache_dir=tmp_path / "cache",
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+    res = client.get("/api/ticker-intel", params={"symbol": "NVDA"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["symbol"] == "NVDA"
+    assert "key_facts" in body
+    assert "key_stats" in body
+    assert "analyst_ratings" in body
+    assert "darkpool_footprint" in body
+    assert "technicals" in body
+    assert "earnings" in body
+    assert "financials" in body
+    assert "company_profile" in body
+    assert "news" in body
+
+
+
 

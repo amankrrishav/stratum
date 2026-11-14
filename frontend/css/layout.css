@@ -1,7 +1,7 @@
 #app {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  min-height: 100vh;
 }
 
 /* ── TOOLBAR ───────────────────────────────────────────────────────────────── */
@@ -354,10 +354,12 @@
 /* ── BODY ROW ──────────────────────────────────────────────────────────────── */
 #body-row {
   display: flex;
-  flex: 1;
+  width: 100%;
+  height: calc(100vh - 76px);
+  min-height: 520px;
   overflow: hidden;
-  min-height: 0;
   position: relative;
+  flex-shrink: 0;
 }
 
 /* ── STATUS BAR ────────────────────────────────────────────────────────────── */
