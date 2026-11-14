@@ -121,15 +121,59 @@
 
 #loading-banner {
   position: absolute;
-  top: 30px;
-  right: 70px;
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 12;
   background: var(--s1);
   border: 1px solid var(--accent-b);
   color: var(--accent);
   font-size: 11px;
-  padding: 4px 10px;
+  padding: 4px 12px;
+  border-radius: 3px;
   display: none;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+}
+
+.chart-mode-overlay {
+  position: absolute;
+  top: 32px;
+  right: 68px;
+  z-index: 15;
+  display: flex;
+  background: rgba(14, 17, 23, 0.90);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 2px;
+  gap: 2px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+  user-select: none;
+  backdrop-filter: blur(4px);
+}
+
+.chart-mode-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ts);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: all 120ms ease;
+  line-height: 1.4;
+}
+
+.chart-mode-btn:hover {
+  color: var(--tp);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.chart-mode-btn.active {
+  background: rgba(192, 132, 252, 0.15);
+  border-color: var(--accent);
+  color: var(--tp);
 }
 
 #loading-banner.visible {

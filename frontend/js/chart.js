@@ -260,6 +260,8 @@ export class DualChartManager {
 
     this.oexChart = window.LightweightCharts.createChart(oexContainer, baseOpts);
 
+    this.chartStyle = 'candles'; // 'candles' | 'baseline'
+
     this.candleSeries = this.candleChart.addCandlestickSeries({
       upColor: '#22c55e',
       downColor: '#ef4444',
@@ -270,6 +272,21 @@ export class DualChartManager {
     this.candleSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.06, bottom: 0.22 },
     });
+
+    this.baselineSeries = this.candleChart.addBaselineSeries({
+      baseValue: { type: 'price', price: 0 },
+      topLineColor: '#22c55e',
+      topFillColor1: 'rgba(34, 197, 94, 0.28)',
+      topFillColor2: 'rgba(34, 197, 94, 0.04)',
+      bottomLineColor: '#ef4444',
+      bottomFillColor1: 'rgba(239, 68, 68, 0.04)',
+      bottomFillColor2: 'rgba(239, 68, 68, 0.28)',
+      lineWidth: 2,
+    });
+    this.baselineSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.06, bottom: 0.22 },
+    });
+    this.baselineSeries.applyOptions({ visible: false });
 
     this.volumeSeries = this.candleChart.addHistogramSeries({
       priceFormat: { type: 'volume' },
@@ -287,10 +304,18 @@ export class DualChartManager {
     });
 
     this.overlay = new DarkPoolOverlayPrimitive();
-    this.candleSeries.attachPrimitive(this.overlay);
+    this.volumeSeries.attachPrimitive(this.overlay);
 
     this._wireSync();
     this._wireResize();
+  }
+
+  setChartStyle(style) {
+    if (style !== 'candles' && style !== 'baseline') return;
+    this.chartStyle = style;
+    const isCandles = style === 'candles';
+    this.candleSeries.applyOptions({ visible: isCandles });
+    this.baselineSeries.applyOptions({ visible: !isCandles });
   }
 
   _wireSync() {
@@ -332,7 +357,8 @@ export class DualChartManager {
       if (param.time != null && this.bucketMap.has(param.time)) {
         const b = this.bucketMap.get(param.time);
         if (typeof this.candleChart.setCrosshairPosition === 'function') {
-          this.candleChart.setCrosshairPosition(b.close, b.time, this.candleSeries);
+          const activeSeries = this.chartStyle === 'baseline' ? this.baselineSeries : this.candleSeries;
+          this.candleChart.setCrosshairPosition(b.close, b.time, activeSeries);
         }
         this.onHover(b);
       } else {
@@ -417,6 +443,22 @@ export class DualChartManager {
         };
       })
     );
+
+    // Set TradingView Baseline (Red/Green Line) Series data
+    if (this.candles.length > 0) {
+      const basePrice = this.candles[0].open;
+      this.baselineSeries.applyOptions({
+        baseValue: { type: 'price', price: basePrice },
+      });
+      this.baselineSeries.setData(
+        this.candles.map((c) => ({
+          time: c.time,
+          value: c.close,
+        }))
+      );
+    } else {
+      this.baselineSeries.setData([]);
+    }
 
     this.volumeSeries.setData(
       this.candles.map((c) => {

@@ -102,6 +102,12 @@
 
       <div id="loading-banner">Loading market data…</div>
 
+      <!-- Top Right Corner Chart Mode Switcher -->
+      <div class="chart-mode-overlay" id="chart-mode-overlay" role="group" aria-label="Chart Style">
+        <button type="button" class="chart-mode-btn active" data-mode="candles" id="mode-candles-btn" title="Japanese Candlestick Chart">CANDLES</button>
+        <button type="button" class="chart-mode-btn" data-mode="baseline" id="mode-line-btn" title="TradingView Red/Green Baseline Line Chart">LINE (R/G)</button>
+      </div>
+
       <div id="candle-chart-wrap">
         <div id="empty-chart-msg">No cached bars for this window.</div>
       </div>

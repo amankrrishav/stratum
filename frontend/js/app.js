@@ -49,6 +49,8 @@ const xhairEl = document.getElementById('xhair-readout');
 const titleEl = document.getElementById('candle-chart-title');
 const baselineHintEl = document.getElementById('oex-baseline-hint');
 const prepostBtn = document.getElementById('prepost-btn');
+const modeCandlesBtn = document.getElementById('mode-candles-btn');
+const modeLineBtn = document.getElementById('mode-line-btn');
 const tickerInput = document.getElementById('ticker-input');
 const dropdownEl = document.getElementById('ticker-dropdown');
 const fetchPastBtn = document.getElementById('fetch-past-btn');
@@ -514,6 +516,20 @@ function wireControls() {
       if (state.resolution !== '1m' && state.resolution !== '1h') return;
       state.showExtendedHours = !state.showExtendedHours;
       applyVisibleCandles({ preserveView: false });
+    });
+  }
+
+  if (modeCandlesBtn && modeLineBtn) {
+    modeCandlesBtn.addEventListener('click', () => {
+      modeCandlesBtn.classList.add('active');
+      modeLineBtn.classList.remove('active');
+      charts.setChartStyle('candles');
+    });
+
+    modeLineBtn.addEventListener('click', () => {
+      modeLineBtn.classList.add('active');
+      modeCandlesBtn.classList.remove('active');
+      charts.setChartStyle('baseline');
     });
   }
 }
