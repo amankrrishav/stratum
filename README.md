@@ -1,6 +1,11 @@
-# ASKROVANE — Dark Pool (Off-Exchange) Detector
+# Dark Pool (Off-Exchange) Detector
+> **Parent Company:** Askrovane Pvt Ltd  
+> **Product:** Institutional Flow & Dark Pool (Off-Exchange) Print Detector
 
-**Askrovane Pvt Ltd** · Institutional flow intelligence & US equities off-exchange (`FINRA ADF`, exchange code `D`) print detection terminal with rule-based trade side classification (Lee-Ready + EMO + BVC).
+US equities off-exchange (`FINRA ADF`, exchange code `D`) print detection terminal developed under parent company **Askrovane Pvt Ltd**, featuring rule-based trade side classification (Lee-Ready + EMO + BVC), volume anomaly scoring, real-time macro benchmark tracking, and integrated ticker profiling.
+
+## Corporate Hierarchy & Ownership
+This repository is an official product and technology asset of **Askrovane Pvt Ltd** (Parent Organization). All underlying quantitative models, trade classification logic, and intellectual property are maintained under Askrovane Pvt Ltd.
 
 ## Data Source & Constraints
 - **Feed:** Alpaca Market Data v2 (`feed=delayed_sip`, 15-minute delayed consolidated SIP, 200 req/min free tier).
