@@ -132,9 +132,32 @@ input[type="range"] {
   color: var(--ts);
 }
 
+.ov-about {
+  margin-top: 18px;
+  padding: 10px 12px;
+  background: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.ov-about-corp {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.ov-about-desc {
+  font-size: 10px;
+  color: var(--ts);
+  margin-top: 3px;
+  line-height: 1.4;
+}
+
 .ov-note {
-  margin-top: 16px;
-  padding-top: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
   font-size: 10px;
   color: var(--tt);

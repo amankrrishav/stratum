@@ -3,7 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DARKPOOL — Off-Exchange Detector</title>
+  <title>ASKROVANE — Dark Pool &amp; Institutional Flow Terminal</title>
+  <meta name="description" content="Proprietary off-exchange institutional trade detector and liquidity flow intelligence by Askrovane Pvt Ltd.">
+  <meta property="og:title" content="ASKROVANE — Dark Pool &amp; Institutional Flow Terminal">
+  <meta property="og:description" content="Proprietary off-exchange institutional trade detector and liquidity flow intelligence by Askrovane Pvt Ltd.">
+  <meta property="og:site_name" content="Askrovane Pvt Ltd">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ASKROVANE — Dark Pool &amp; Institutional Flow Terminal">
+  <meta name="twitter:description" content="Proprietary off-exchange institutional trade detector by Askrovane Pvt Ltd.">
   <link rel="stylesheet" href="./css/reset.css">
   <link rel="stylesheet" href="./css/tokens.css">
   <link rel="stylesheet" href="./css/layout.css">
@@ -17,7 +24,10 @@
 
   <!-- TOOLBAR -->
   <header id="toolbar">
-    <span class="app-name">Darkpool</span>
+    <div class="brand-wrap">
+      <span class="brand-name">ASKROVANE</span>
+      <span class="brand-badge">DARKPOOL</span>
+    </div>
 
     <div class="ticker-wrap">
       <input
@@ -243,6 +253,8 @@
 
   <!-- STATUS BAR -->
   <footer id="statusbar">
+    <span class="corp-tag">ASKROVANE PVT LTD</span>
+    <span class="sep">|</span>
     <span id="sb-cache">Cache: —</span>
     <span class="sep">|</span>
     <span id="sb-api">API: 0 / 180 req/min</span>
@@ -305,6 +317,11 @@
   <button type="button" class="ov-btn" id="apply-settings-btn">Apply &amp; Recompute</button>
   <button type="button" class="ov-btn-secondary" id="fetch-30d-btn">Backfill Past 10 Days Ticks</button>
   <button type="button" class="ov-reset" id="reset-settings-btn">Reset defaults</button>
+
+  <div class="ov-about">
+    <div class="ov-about-corp">ASKROVANE PVT LTD</div>
+    <div class="ov-about-desc">Proprietary Dark Pool &amp; Institutional Flow Terminal</div>
+  </div>
 
   <div class="ov-note">
     Uses Alpaca <code>delayed_sip</code> (15m delayed). Off-exchange trades matched via FINRA exchange code <code>D</code>.

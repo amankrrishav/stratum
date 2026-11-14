@@ -1,6 +1,6 @@
-# Dark Pool (Off-Exchange) Detector
+# ASKROVANE — Dark Pool (Off-Exchange) Detector
 
-Local and free-tier US equities off-exchange (`FINRA ADF`, exchange code `D`) print detector with rule-based trade side classification (Lee-Ready + EMO + BVC).
+**Askrovane Pvt Ltd** · Institutional flow intelligence & US equities off-exchange (`FINRA ADF`, exchange code `D`) print detection terminal with rule-based trade side classification (Lee-Ready + EMO + BVC).
 
 ## Data Source & Constraints
 - **Feed:** Alpaca Market Data v2 (`feed=delayed_sip`, 15-minute delayed consolidated SIP, 200 req/min free tier).
@@ -27,4 +27,9 @@ Open `http://localhost:8000` in your browser.
 ```bash
 .venv/bin/pytest -v
 ```
+
+## License & Attribution
+© 2026 **Askrovane Pvt Ltd**. All rights reserved.  
+Institutional trade flow detection and quantitative dark pool analysis engine.
+
 

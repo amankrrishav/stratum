@@ -49,7 +49,11 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     cache = CacheStore(active_cfg.db_path)
     fetcher = AlpacaFetcher(active_cfg, cache)
 
-    app = FastAPI(title="Dark Pool Detector", version="1.0.0")
+    app = FastAPI(
+        title="Askrovane Darkpool API",
+        description="Institutional dark pool flow & print detection engine by Askrovane Pvt Ltd.",
+        version="1.0.0",
+    )
     app.state.settings = active_cfg
     app.state.cache = cache
     app.state.fetcher = fetcher
@@ -160,6 +164,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     def health() -> dict:
         return {
             "status": "ok",
+            "organization": "Askrovane Pvt Ltd",
+            "service": "Askrovane Dark Pool Detector",
             "alpaca_configured": fetcher.is_configured,
             "feed": active_cfg.alpaca_feed,
             "off_exchange_code": OFF_EXCHANGE_CODE,
