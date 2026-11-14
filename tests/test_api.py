@@ -24,6 +24,7 @@ def test_health_and_defaults(tmp_path: Path):
     client = _client(tmp_path)
     h = client.get("/api/health")
     assert h.status_code == 200
+    assert h.json()["product"] == "Stratum"
     assert h.json()["parent_company"] == "Askrovane Pvt Ltd"
     assert h.json()["organization"] == "Askrovane Pvt Ltd"
     assert h.json()["off_exchange_code"] == "D"

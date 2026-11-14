@@ -50,8 +50,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     fetcher = AlpacaFetcher(active_cfg, cache)
 
     app = FastAPI(
-        title="Dark Pool Detector API",
-        description="Institutional dark pool flow & print detection engine. A product under parent company Askrovane Pvt Ltd.",
+        title="Stratum API",
+        description="Stratum: Institutional dark pool flow & print detection engine by Askrovane Pvt Ltd.",
         version="1.0.0",
     )
     app.state.settings = active_cfg
@@ -164,9 +164,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     def health() -> dict:
         return {
             "status": "ok",
+            "product": "Stratum",
             "parent_company": "Askrovane Pvt Ltd",
             "organization": "Askrovane Pvt Ltd",
-            "product": "Dark Pool (Off-Exchange) Detector",
             "alpaca_configured": fetcher.is_configured,
             "feed": active_cfg.alpaca_feed,
             "off_exchange_code": OFF_EXCHANGE_CODE,

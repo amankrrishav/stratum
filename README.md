@@ -1,11 +1,12 @@
-# Dark Pool (Off-Exchange) Detector
+# STRATUM — Dark Pool (Off-Exchange) Terminal
+> **Product:** Stratum  
 > **Parent Company:** Askrovane Pvt Ltd  
-> **Product:** Institutional Flow & Dark Pool (Off-Exchange) Print Detector
+> **Repository:** `stratum` / `askrovane-stratum`
 
-US equities off-exchange (`FINRA ADF`, exchange code `D`) print detection terminal developed under parent company **Askrovane Pvt Ltd**, featuring rule-based trade side classification (Lee-Ready + EMO + BVC), volume anomaly scoring, real-time macro benchmark tracking, and integrated ticker profiling.
+**Stratum** is a high-performance US equities off-exchange (`FINRA ADF`, exchange code `D`) print detection and order flow terminal developed under parent company **Askrovane Pvt Ltd**. It features multi-tier trade side classification (Lee-Ready + EMO + BVC), volume anomaly scoring, real-time macro benchmark tracking (SPX, NDX, RUT, VIX, US10Y), and institutional ticker profile analytics.
 
 ## Corporate Hierarchy & Ownership
-This repository is an official product and technology asset of **Askrovane Pvt Ltd** (Parent Organization). All underlying quantitative models, trade classification logic, and intellectual property are maintained under Askrovane Pvt Ltd.
+**Stratum** is an official proprietary product and technology asset of **Askrovane Pvt Ltd** (Parent Organization). All quantitative classification pipelines, anomaly algorithms, and underlying architectures are owned and operated under Askrovane Pvt Ltd.
 
 ## Data Source & Constraints
 - **Feed:** Alpaca Market Data v2 (`feed=delayed_sip`, 15-minute delayed consolidated SIP, 200 req/min free tier).
