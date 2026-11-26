@@ -7,8 +7,11 @@ import {
   triggerBackfill,
 } from './api.js';
 import { DualChartManager } from './chart.js';
+import { DarkPoolProfileView } from './darkpool_view.js';
 import { DetailPane } from './detail.js';
+import { FlowTableManager } from './flow.js';
 import { MacroStrip } from './macro.js';
+import { MultiChartsView } from './multicharts.js';
 import { SettingsPanel } from './settings.js';
 import { StatusBar } from './statusbar.js';
 import { TickerIntelligenceHub } from './ticker_hub.js';
@@ -20,11 +23,21 @@ const DP_OPTIMAL_TIMEOUT_MS = 12000;
 const DP_RECOVERY_TIMEOUT_MS = 28000;
 const DP_MAX_POLL_ERRORS = 4;
 
+const VIEW_SUBTITLES = {
+  overview: 'Every FINRA Facility D off-exchange print & institutional block anomaly, classified with Lee-Ready + EMO + BVC and NBBO staleness gating.',
+  flow: 'Live institutional dark pool bucket stream. Click any row to inspect NBBO-classified FINRA Facility D prints and 90s algorithmic clusters.',
+  charts: 'Multi-panel market watch with real-time candlesticks and dark pool anomaly counts across key benchmarks and watchlist tickers.',
+  darkpool: 'Dark pool volume-by-price execution nodes (Point-of-Control), directional accumulation distribution, and institutional support/resistance bands.',
+  intel: 'Executive quantitative intelligence: key facts, valuation multiples, TipRanks analyst targets, oscillators/MAs, earnings, financials & news.',
+};
+
 const state = {
   symbol: 'NVDA',
   resolution: '1h',
+  activeView: 'overview',
   tickers: [...DEFAULT_TICKERS],
   candles: [],
+  intel: null,
   selectedTime: null,
   requestSeq: 0,
   searchSeq: 0,
@@ -42,7 +55,14 @@ const state = {
 
 const statusbar = new StatusBar();
 const macroStrip = new MacroStrip((proxySym) => selectTicker(proxySym));
-const tickerHub = new TickerIntelligenceHub();
+const darkPoolView = new DarkPoolProfileView();
+const multiChartsView = new MultiChartsView({
+  onSelectSymbol: (sym) => {
+    setActiveView('overview');
+    selectTicker(sym);
+  },
+});
+
 const loadingBanner = document.getElementById('loading-banner');
 const emptyMsg = document.getElementById('empty-chart-msg');
 const xhairEl = document.getElementById('xhair-readout');
@@ -54,10 +74,25 @@ const modeLineBtn = document.getElementById('mode-line-btn');
 const tickerInput = document.getElementById('ticker-input');
 const dropdownEl = document.getElementById('ticker-dropdown');
 const fetchPastBtn = document.getElementById('fetch-past-btn');
+const watchlistEl = document.getElementById('watchlist-strip');
+const subtitleEl = document.getElementById('ws-subtitle-text');
+const chartPaneEl = document.getElementById('chart-pane');
+const viewTerminalEl = document.getElementById('view-terminal');
+const viewChartsEl = document.getElementById('view-charts');
+const viewDarkPoolEl = document.getElementById('view-darkpool');
+const viewIntelEl = document.getElementById('view-intel');
 
 const detailPane = new DetailPane(() => {
   state.selectedTime = null;
   charts.clearSelection();
+  flowTable.setSelectedTime(null);
+});
+
+const flowTable = new FlowTableManager({
+  onSelectBucket: (bucket) => {
+    charts.setSelectedTime(bucket.time);
+    openBucketDetail(bucket);
+  },
 });
 
 const settingsPanel = new SettingsPanel({
@@ -73,6 +108,15 @@ const charts = new DualChartManager(
     onSelect: (bucket) => openBucketDetail(bucket),
   }
 );
+
+const tickerHub = new TickerIntelligenceHub({
+  onIntelLoaded: (intel) => {
+    if (!intel || intel.symbol !== state.symbol) return;
+    state.intel = intel;
+    syncSpotHeaders(intel);
+    syncDarkPoolSurfaces();
+  },
+});
 
 function formatTsShort(sec) {
   const d = new Date(sec * 1000);
@@ -92,6 +136,118 @@ function fmtCompactVol(v) {
   if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
   if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
   return String(Math.round(v));
+}
+
+function syncSpotHeaders(intel) {
+  const sym = (intel && intel.symbol) || state.symbol;
+  let spot = intel?.spot_price;
+  let chg = intel?.change;
+  let pct = intel?.change_pct;
+
+  if (spot == null && state.candles.length) {
+    const first = state.candles[0];
+    const last = state.candles[state.candles.length - 1];
+    spot = last.close;
+    chg = last.close - first.open;
+    pct = first.open > 0 ? (chg / first.open) * 100 : 0;
+  }
+
+  const pxTxt = spot != null ? `$${Number(spot).toFixed(2)}` : '—';
+  let chgTxt = '—';
+  let chgCls = 'flat';
+  if (chg != null && pct != null) {
+    const arrow = chg > 0 ? '▲' : chg < 0 ? '▼' : '';
+    const sign = chg >= 0 ? '+' : '';
+    chgTxt = `${arrow ? arrow + ' ' : ''}${sign}${Number(pct).toFixed(2)}%`;
+    chgCls = chg > 0 ? 'up' : chg < 0 ? 'dn' : 'flat';
+  }
+
+  const pairs = [
+    ['ws-spot-sym', 'ws-spot-px', 'ws-spot-chg'],
+    ['chart-pill-sym', 'chart-pill-px', 'chart-pill-chg'],
+  ];
+  for (const [sId, pId, cId] of pairs) {
+    const sEl = document.getElementById(sId);
+    const pEl = document.getElementById(pId);
+    const cEl = document.getElementById(cId);
+    if (sEl) sEl.textContent = sym;
+    if (pEl) pEl.textContent = pxTxt;
+    if (cEl) {
+      cEl.textContent = chgTxt;
+      cEl.className = `${sId.startsWith('ws-') ? 'ws-spot-chg' : 'chg'} ${chgCls}`;
+    }
+  }
+}
+
+function syncDarkPoolSurfaces() {
+  const footprint = state.intel?.darkpool_footprint || {};
+  const levels = darkPoolView.render({
+    symbol: state.symbol,
+    profile: footprint,
+    candles: state.candles,
+  });
+
+  charts.setDarkPoolLevels(levels);
+
+  const dpBadge = document.getElementById('dp-overlay-badge');
+  if (dpBadge) {
+    dpBadge.textContent = levels && levels.length
+      ? `POC $${Number(levels[0].price).toFixed(2)} · ${fmtCompactVol(levels[0].oex_volume)} sh`
+      : 'DP Levels Overlay · FINRA D';
+  }
+
+  const oexSummary = document.getElementById('ws-oex-summary');
+  if (oexSummary) {
+    const flaggedCount = state.candles.filter((c) => c.flagged).length;
+    const oexPct = footprint.oex_pct_session;
+    oexSummary.textContent = oexPct != null
+      ? `OEX ${oexPct.toFixed(1)}% · ${flaggedCount} FLAGGED`
+      : `${flaggedCount} FLAGGED`;
+  }
+}
+
+function renderWatchlist() {
+  if (!watchlistEl) return;
+  const items = state.tickers.slice(0, 7);
+  watchlistEl.innerHTML = items.map((sym) => `
+    <button type="button" class="wl-chip ${sym === state.symbol ? 'active' : ''}" data-sym="${sym}">${sym}</button>
+  `).join('');
+
+  watchlistEl.querySelectorAll('.wl-chip').forEach((btn) => {
+    btn.addEventListener('click', () => selectTicker(btn.dataset.sym));
+  });
+}
+
+function setActiveView(view) {
+  state.activeView = view;
+  document.querySelectorAll('.ws-tab').forEach((btn) => {
+    const isAct = btn.dataset.view === view;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+
+  if (subtitleEl) {
+    subtitleEl.textContent = VIEW_SUBTITLES[view] || VIEW_SUBTITLES.overview;
+  }
+
+  const isSplitView = view === 'overview' || view === 'flow';
+  viewTerminalEl.classList.toggle('active', isSplitView);
+  viewChartsEl.classList.toggle('active', view === 'charts');
+  viewDarkPoolEl.classList.toggle('active', view === 'darkpool');
+  viewIntelEl.classList.toggle('active', view === 'intel');
+
+  if (chartPaneEl) {
+    chartPaneEl.style.display = view === 'overview' ? 'flex' : 'none';
+  }
+  flowTable.setFullHeight(view === 'flow');
+
+  if (view === 'overview') {
+    setTimeout(() => charts.resetView(), 20);
+  } else if (view === 'charts') {
+    multiChartsView.load(state.symbol, state.tickers, state.resolution, settingsPanel.state);
+  } else if (view === 'darkpool') {
+    syncDarkPoolSurfaces();
+  }
 }
 
 function renderXhair(b) {
@@ -122,7 +278,7 @@ function renderXhair(b) {
     const pct = (delta / basePrice) * 100;
     const sign = delta >= 0 ? '+' : '';
     const color = delta >= 0 ? 'var(--green)' : 'var(--red)';
-    baselineDelta = `&nbsp; <span style="color:${color};font-weight:700;">${sign}$${delta.toFixed(2)} (${sign}${pct.toFixed(2)}%)</span> <span style="color:var(--tt);font-size:9px;">vs BASE $${basePrice.toFixed(2)}</span>`;
+    baselineDelta = `&nbsp; <span style="color:${color};font-weight:700;">${sign}$${delta.toFixed(2)} (${sign}${pct.toFixed(2)}%)</span> <span style="color:var(--tt);font-size:10px;">vs BASE $${basePrice.toFixed(2)}</span>`;
   }
 
   xhairEl.innerHTML = `
@@ -169,18 +325,13 @@ function scheduleBackgroundPoll(symbol) {
 
       if (st.fetch_in_progress) {
         if (elapsedMs >= DP_OPTIMAL_TIMEOUT_MS && !hasTicks) {
-          // Optimal window exceeded without tick-backed darkpool data: pull partial buckets & auto-check
           await loadTickerData({ quiet: true, autoFetch: false });
           if (state.symbol !== symbol) return;
           if (!hasRenderedTickData() && elapsedMs >= DP_RECOVERY_TIMEOUT_MS && !state.forceRecoveryAttempted) {
             state.forceRecoveryAttempted = true;
             loadingBanner.classList.add('visible');
             loadingBanner.textContent = `Auto-checker (${elapsedSec}s): dark pool trades delayed — forcing recovery retry for ${symbol}…`;
-            try {
-              await triggerBackfill(symbol, 1, true);
-            } catch (_) {
-              // Keep polling status; next tick will inspect recovery outcome
-            }
+            try { await triggerBackfill(symbol, 1, true); } catch (_) {}
           } else {
             loadingBanner.classList.add('visible');
             loadingBanner.textContent = `${st.fetch_message || `Streaming ${symbol} SIP trades…`} (${elapsedSec}s)`;
@@ -192,13 +343,10 @@ function scheduleBackgroundPoll(symbol) {
             await loadTickerData({ quiet: true, autoFetch: false });
           }
         }
-        if (state.symbol === symbol) {
-          state.pollTimer = setTimeout(tick, DP_POLL_MS);
-        }
+        if (state.symbol === symbol) state.pollTimer = setTimeout(tick, DP_POLL_MS);
         return;
       }
 
-      // Fetch not reported in progress: always pull fresh candles to render purple zones immediately
       await loadTickerData({ quiet: true, autoFetch: false });
       if (state.symbol !== symbol) return;
 
@@ -210,7 +358,6 @@ function scheduleBackgroundPoll(symbol) {
         return;
       }
 
-      // Auto-checker: if live mode still has 0 tick-backed bars past or at check, recover once automatically
       if (st.mode === 'live_delayed_sip' && !hasRenderedTickData()) {
         if (!state.recoveryAttempted && elapsedMs >= 2000) {
           state.recoveryAttempted = true;
@@ -218,9 +365,7 @@ function scheduleBackgroundPoll(symbol) {
           loadingBanner.textContent = `Auto-checker (${elapsedSec}s): dark pool trades missing for ${symbol} — triggering recovery fetch…`;
           try {
             await triggerBackfill(symbol, 1, elapsedMs >= DP_OPTIMAL_TIMEOUT_MS);
-            if (state.symbol === symbol) {
-              state.pollTimer = setTimeout(tick, DP_POLL_MS);
-            }
+            if (state.symbol === symbol) state.pollTimer = setTimeout(tick, DP_POLL_MS);
             return;
           } catch (recErr) {
             statusbar.setError(`Auto-checker recovery failed for ${symbol}: ${recErr.message}`);
@@ -260,12 +405,31 @@ function applyVisibleCandles({ preserveView = true } = {}) {
     : state.candles.filter((c) => c.session === 'REG');
 
   emptyMsg.classList.toggle('visible', visible.length === 0);
+  flowTable.setData(state.symbol, state.resolution, visible, state.selectedTime);
+
   return charts.setData(
     visible,
     state.resolution,
     state.selectedTime,
     { preserveView: preserveView && visible.length > 0 }
   );
+}
+
+async function autoSelectPrimaryBucket() {
+  const flagged = state.candles.filter((c) => c.flagged);
+  const tickBars = state.candles.filter((c) => c.has_tick_data);
+  const target = flagged.length
+    ? flagged[flagged.length - 1]
+    : tickBars.length
+      ? tickBars[tickBars.length - 1]
+      : null;
+
+  if (target && state.selectedTime !== target.time) {
+    state.selectedTime = target.time;
+    charts.setSelectedTime(target.time);
+    flowTable.setSelectedTime(target.time);
+    await openBucketDetail(target);
+  }
 }
 
 async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
@@ -275,6 +439,7 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
     titleEl.textContent = `${state.symbol} · ${state.resolution} · LOADING`;
     loadingBanner.classList.add('visible');
     loadingBanner.textContent = `Loading ${state.symbol} (${state.resolution})…`;
+    tickerHub.load(state.symbol);
   }
 
   try {
@@ -287,11 +452,6 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
     if (reqId !== state.requestSeq) return;
 
     state.candles = data.candles || [];
-    tickerHub.load(state.symbol);
-    if (!quiet) {
-      state.selectedTime = null;
-      detailPane.close();
-    }
 
     const meanBaseline = applyVisibleCandles({ preserveView: quiet && state.candles.length > 0 });
     const effNot = data.effective_min_notional != null
@@ -305,7 +465,21 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
 
     const modeLabel = data.mode === 'demo_sample' ? 'DEMO SAMPLE' : data.feed.toUpperCase();
     const flaggedCount = state.candles.filter((c) => c.flagged).length;
-    titleEl.textContent = `${data.symbol} · ${state.resolution} · ${modeLabel} · ${flaggedCount} FLAGGED`;
+    titleEl.textContent = `${data.symbol} · ${state.resolution.toUpperCase()} · ${modeLabel} · ${flaggedCount} FLAGGED`;
+
+    syncSpotHeaders(state.intel);
+    syncDarkPoolSurfaces();
+
+    if (!quiet) {
+      state.selectedTime = null;
+      await autoSelectPrimaryBucket();
+    } else if (state.selectedTime == null) {
+      await autoSelectPrimaryBucket();
+    }
+
+    if (state.activeView === 'charts') {
+      multiChartsView.load(state.symbol, state.tickers, state.resolution, settingsPanel.state);
+    }
 
     statusbar.setMode(data.mode, data.warning);
     renderXhair(null);
@@ -340,6 +514,8 @@ async function loadTickerData({ quiet = false, autoFetch = true } = {}) {
 
 async function openBucketDetail(bucket) {
   state.selectedTime = bucket.time;
+  flowTable.setSelectedTime(bucket.time);
+  charts.setSelectedTime(bucket.time);
   detailPane.openLoading(bucket, state.symbol, state.resolution);
   try {
     const detail = await fetchBucketDetail({
@@ -442,13 +618,41 @@ function selectTicker(sym) {
   const clean = sym.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
   if (!clean) return;
   state.symbol = clean;
+  state.intel = null;
   tickerInput.value = clean;
+  if (!state.tickers.includes(clean)) {
+    state.tickers = [clean, ...state.tickers.slice(0, 8)];
+  }
+  renderWatchlist();
   macroStrip.setActiveSymbol(clean);
-  tickerHub.load(clean);
   loadTickerData();
 }
 
 function wireControls() {
+  document.querySelectorAll('.ws-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const v = btn.dataset.view;
+      if (v) setActiveView(v);
+    });
+  });
+
+  const brandBtn = document.getElementById('brand-home-btn');
+  if (brandBtn) {
+    brandBtn.addEventListener('click', () => setActiveView('overview'));
+  }
+
+  const inspectorBtn = document.getElementById('inspector-toggle-btn');
+  if (inspectorBtn) {
+    inspectorBtn.addEventListener('click', () => {
+      if (state.activeView !== 'overview' && state.activeView !== 'flow') {
+        setActiveView('overview');
+        detailPane.expand();
+      } else {
+        detailPane.toggle();
+      }
+    });
+  }
+
   tickerInput.addEventListener('focus', () => {
     tickerInput.select();
     queryDropdown('');
@@ -499,10 +703,11 @@ function wireControls() {
 
   document.addEventListener('keydown', (e) => {
     const tag = e.target && e.target.tagName;
-    if (e.key === 'Escape') {
-      detailPane.close();
+    if (e.key === '/' && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      tickerInput.focus();
+    } else if (e.key === 'Escape') {
       settingsPanel.close();
-      charts.clearSelection();
     } else if ((e.key === 'r' || e.key === 'R') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
       charts.resetView();
     } else if ((e.key === 'c' || e.key === 'C') && tag !== 'INPUT' && tag !== 'SELECT' && !e.metaKey && !e.ctrlKey) {
@@ -551,6 +756,7 @@ function wireControls() {
 
 async function init() {
   wireControls();
+  renderWatchlist();
   macroStrip.setActiveSymbol(state.symbol);
   macroStrip.start();
   try {
@@ -559,15 +765,13 @@ async function init() {
       state.tickers = defs.tickers;
       state.symbol = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
       tickerInput.value = state.symbol;
+      renderWatchlist();
       macroStrip.setActiveSymbol(state.symbol);
     }
-  } catch (_) {
-    // Fallback to hardcoded defaults if defaults endpoint temporarily unreachable
-  }
-  tickerHub.load(state.symbol);
+  } catch (_) {}
+
   await loadTickerData();
 
-  // Automated background update checker every 30s
   setInterval(() => {
     if (state.symbol && !document.hidden) {
       tickerHub.load(state.symbol);
@@ -576,4 +780,3 @@ async function init() {
 }
 
 init();
-

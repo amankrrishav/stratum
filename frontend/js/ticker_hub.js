@@ -41,11 +41,12 @@ function escapeHtml(s) {
 }
 
 export class TickerIntelligenceHub {
-  constructor() {
+  constructor({ onIntelLoaded } = {}) {
     this.activeSymbol = '';
     this.reqSeq = 0;
     this.data = null;
     this.activeTechTab = 'oscillators';
+    this.onIntelLoaded = onIntelLoaded || null;
 
     this.containerEl = document.getElementById('ticker-hub');
     this.dockEl = document.querySelector('.hub-dock');
@@ -111,6 +112,7 @@ export class TickerIntelligenceHub {
       if (seq !== this.reqSeq) return;
       this.data = intel;
       this.render();
+      if (this.onIntelLoaded) this.onIntelLoaded(intel);
     } catch (err) {
       if (seq !== this.reqSeq) return;
       console.warn('Ticker intelligence fetch failed:', err);

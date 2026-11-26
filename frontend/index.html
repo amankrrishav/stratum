@@ -8,9 +8,6 @@
   <meta property="og:title" content="STRATUM — Dark Pool &amp; Institutional Flow Terminal | Askrovane Pvt Ltd">
   <meta property="og:description" content="Stratum: Proprietary off-exchange dark pool print detector & institutional flow intelligence terminal by Askrovane Pvt Ltd.">
   <meta property="og:site_name" content="Askrovane Pvt Ltd">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="STRATUM — Dark Pool &amp; Institutional Flow Terminal">
-  <meta name="twitter:description" content="Stratum: Proprietary off-exchange dark pool print detector by Askrovane Pvt Ltd.">
   <link rel="stylesheet" href="./css/reset.css">
   <link rel="stylesheet" href="./css/tokens.css">
   <link rel="stylesheet" href="./css/layout.css">
@@ -23,14 +20,30 @@
 <body>
 <div id="app">
 
-  <!-- TOOLBAR -->
+  <!-- TOP NAVBAR -->
   <header id="toolbar">
-    <div class="brand-wrap" title="Stratum · A product of parent company Askrovane Pvt Ltd">
-      <span class="brand-name">STRATUM</span>
-      <span class="brand-badge">BY ASKROVANE</span>
+    <div class="brand-wrap" id="brand-home-btn" title="Stratum · Institutional Dark Pool Terminal by Askrovane Pvt Ltd">
+      <div class="brand-logo-orb" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+          <rect x="3" y="13" width="3.5" height="7" rx="1" fill="#38bdf8"/>
+          <rect x="8.5" y="8" width="3.5" height="12" rx="1" fill="#818cf8"/>
+          <rect x="14" y="4" width="3.5" height="16" rx="1" fill="#c084fc"/>
+          <path d="M2.5 11.5 C7 7, 13 10, 21.5 5" stroke="#f8fafc" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="brand-title-group">
+        <span class="brand-name">Stratum <span class="brand-accent">Flow</span></span>
+        <span class="brand-badge">ASKROVANE</span>
+      </div>
     </div>
 
     <div class="ticker-wrap">
+      <span class="ticker-search-icon" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+          <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M10.8 10.8 L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </span>
       <input
         type="text"
         id="ticker-input"
@@ -39,27 +52,16 @@
         spellcheck="false"
         autocomplete="off"
         aria-label="Search US-Listed Ticker or Company"
-        placeholder="SYMBOL / NAME"
+        placeholder="Ticker or company..."
       >
-      <button type="button" class="ticker-caret" id="ticker-dropdown-btn" aria-label="Default Tickers">▾</button>
+      <button type="button" class="ticker-caret" id="ticker-dropdown-btn" aria-label="Tickers List">▾</button>
       <div class="ticker-dropdown" id="ticker-dropdown" role="listbox"></div>
     </div>
 
-    <nav class="tf-tabs" aria-label="Timeframe">
-      <button type="button" class="tf-tab" data-tf="1m">1m</button>
-      <button type="button" class="tf-tab active" data-tf="1h">1h</button>
-      <button type="button" class="tf-tab" data-tf="1d">1d</button>
-      <button type="button" class="tf-tab" data-tf="1w">1w</button>
-      <button type="button" class="tf-tab" data-tf="1M">1M</button>
-      <button type="button" class="tf-tab" data-tf="1Y">1Y</button>
-    </nav>
+    <nav class="watchlist-strip" id="watchlist-strip" aria-label="Watchlist"></nav>
 
     <div class="toolbar-actions">
-      <button type="button" class="action-btn" id="reset-zoom-btn" title="Reset zoom and fit chart (R)">
-        Reset View
-      </button>
-
-      <button type="button" class="action-btn" id="fetch-past-btn" title="Fetch additional past trading days of tick data">
+      <button type="button" class="action-btn" id="fetch-past-btn" title="Stream additional past trading days of SIP tick data">
         +5d Ticks
       </button>
 
@@ -68,475 +70,596 @@
         <span id="status-pill-text">CONNECTING</span>
       </div>
 
-      <button type="button" class="settings-btn" id="settings-btn" title="Thresholds &amp; Filters" aria-label="Settings">
+      <button type="button" class="settings-btn" id="settings-btn" title="Thresholds &amp; Detection Filters" aria-label="Settings">
         ⚙
       </button>
     </div>
   </header>
 
-  <!-- MACRO BENCHMARKS -->
+  <!-- MACRO BENCHMARKS STRIP -->
   <section id="macro-bar" aria-label="Market Benchmarks">
     <span class="macro-tag">MACRO</span>
     <div class="macro-items" id="macro-items"></div>
     <span class="macro-meta" id="macro-meta">—</span>
   </section>
 
-  <!-- BODY ROW -->
-  <main id="body-row">
+  <!-- MAIN UNUSUAL-WHALES STYLE WORKSPACE FRAME -->
+  <main class="workspace-shell">
+    <div class="workspace-frame">
 
-    <!-- CHART PANE -->
-    <section id="chart-pane" aria-label="Price and Off-Exchange Chart">
-      <div class="chart-label">
-        <div class="chart-title-cluster">
-          <span id="candle-chart-title">NVDA · 1H · LOADING</span>
-          <button type="button" class="chart-prepost-btn active" id="prepost-btn" title="Toggle Pre &amp; Post Market Extended Hours (04:00–20:00 ET)">
-            <span class="prepost-dot"></span>
-            <span class="prepost-txt">PRE/POST</span>
+      <!-- WORKSPACE PILL NAVIGATION BAR -->
+      <div class="ws-nav-bar">
+        <nav class="ws-tabs" role="tablist" aria-label="Terminal Views">
+          <button type="button" class="ws-tab active" data-view="overview" role="tab" aria-selected="true">
+            Terminal &amp; Flow
+          </button>
+          <button type="button" class="ws-tab" data-view="flow" role="tab" aria-selected="false">
+            Live Dark Pool Flow
+          </button>
+          <button type="button" class="ws-tab" data-view="charts" role="tab" aria-selected="false">
+            Multi-Charts
+          </button>
+          <button type="button" class="ws-tab" data-view="darkpool" role="tab" aria-selected="false">
+            Dark Pool Profile
+          </button>
+          <button type="button" class="ws-tab" data-view="intel" role="tab" aria-selected="false">
+            Ticker Intelligence
+          </button>
+        </nav>
+
+        <div class="ws-controls-right">
+          <nav class="tf-tabs" aria-label="Timeframe">
+            <button type="button" class="tf-tab" data-tf="1m">1m</button>
+            <button type="button" class="tf-tab active" data-tf="1h">1h</button>
+            <button type="button" class="tf-tab" data-tf="1d">1d</button>
+            <button type="button" class="tf-tab" data-tf="1w">1w</button>
+            <button type="button" class="tf-tab" data-tf="1M">1M</button>
+            <button type="button" class="tf-tab" data-tf="1Y">1Y</button>
+          </nav>
+
+          <button type="button" class="action-btn" id="reset-zoom-btn" title="Reset zoom and fit chart (R)">
+            Reset View
+          </button>
+          <button type="button" class="action-btn" id="inspector-toggle-btn" title="Toggle right print inspector">
+            Inspector
           </button>
         </div>
-        <span class="hint">CLICK PURPLE ZONE FOR PRINTS · FINRA CODE D</span>
       </div>
 
-      <div id="xhair-readout">
-        <div>Hover chart to inspect OHLCV and off-exchange prints</div>
+      <!-- SUBTITLE & LIVE TICKER BADGE -->
+      <div class="ws-subtitle-bar">
+        <div class="ws-subtitle-text" id="ws-subtitle-text">
+          Every FINRA Facility D off-exchange print &amp; institutional block anomaly, classified with Lee-Ready + EMO + BVC and NBBO staleness gating.
+        </div>
+        <div class="ws-ticker-badge-strip">
+          <div class="ws-spot-pill">
+            <span class="ws-spot-sym" id="ws-spot-sym">NVDA</span>
+            <span class="ws-spot-px" id="ws-spot-px">—</span>
+            <span class="ws-spot-chg flat" id="ws-spot-chg">—</span>
+          </div>
+          <span class="uw-tag purple" id="ws-oex-summary">OEX —</span>
+        </div>
       </div>
 
       <div id="loading-banner">Loading market data…</div>
 
-      <!-- Top Right Corner Chart Mode Switcher -->
-      <div class="chart-mode-overlay" id="chart-mode-overlay" role="group" aria-label="Chart Style">
-        <button type="button" class="chart-mode-btn active" data-mode="candles" id="mode-candles-btn" title="Candlestick Chart (C)" aria-label="Candlestick Chart">
-          <svg class="mode-icon-svg" viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
-            <line x1="5.5" y1="2" x2="5.5" y2="16" stroke="#22c55e" stroke-width="1.3" stroke-linecap="round" />
-            <rect x="3.75" y="5" width="3.5" height="7" fill="#22c55e" rx="0.5" />
-            <line x1="12.5" y1="2" x2="12.5" y2="16" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round" />
-            <rect x="10.75" y="7" width="3.5" height="6.5" fill="#ef4444" rx="0.5" />
-          </svg>
-        </button>
-        <button type="button" class="chart-mode-btn" data-mode="baseline" id="mode-line-btn" title="Baseline Zig-Zag Line Chart (L)" aria-label="Baseline Line Chart">
-          <svg class="mode-icon-svg" viewBox="0 0 18 18" width="15" height="15" fill="none" aria-hidden="true">
-            <defs>
-              <linearGradient id="mode-line-grad" x1="0" y1="18" x2="0" y2="0" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#ef4444" />
-                <stop offset="48%" stop-color="#ef4444" />
-                <stop offset="52%" stop-color="#22c55e" />
-                <stop offset="100%" stop-color="#22c55e" />
-              </linearGradient>
-            </defs>
-            <line x1="1.5" y1="9" x2="16.5" y2="9" stroke="rgba(255, 255, 255, 0.3)" stroke-width="1" stroke-dasharray="2 1.5" />
-            <path d="M2.5 13.5 L6.5 5 L11 11 L15.5 3.5" stroke="url(#mode-line-grad)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </div>
+      <!-- VIEW 1 & 2: TERMINAL OVERVIEW & LIVE FLOW (SHARED SPLIT + INSPECTOR) -->
+      <div class="ws-panel active" id="view-terminal">
+        <div class="terminal-split">
+          <div class="terminal-main-col">
 
-      <div id="candle-chart-wrap">
-        <div id="empty-chart-msg">No cached bars for this window.</div>
-      </div>
+            <!-- CHART PANE (Visible in Overview) -->
+            <section id="chart-pane" aria-label="Price and Off-Exchange Chart">
+              <div class="chart-toolbar-row">
+                <div class="chart-title-cluster">
+                  <div class="chart-symbol-pill">
+                    <span class="sym" id="chart-pill-sym">NVDA</span>
+                    <span class="px" id="chart-pill-px">—</span>
+                    <span class="chg flat" id="chart-pill-chg">—</span>
+                  </div>
+                  <span id="candle-chart-title">NVDA · 1H · LOADING</span>
+                </div>
 
-      <div class="chart-label">
-        <span>OFF-EXCHANGE % (FINRA D)</span>
-        <span class="hint" id="oex-baseline-hint">BASELINE: —</span>
-      </div>
+                <div class="chart-controls-right">
+                  <button type="button" class="chart-prepost-btn active" id="prepost-btn" title="Toggle Pre &amp; Post Market Extended Hours (04:00–20:00 ET)">
+                    <span class="prepost-dot"></span>
+                    <span class="prepost-txt">PRE/POST</span>
+                  </button>
 
-      <div id="oex-chart-wrap"></div>
-      <a href="#ticker-hub" class="chart-scroll-jump" id="chart-scroll-jump"><span>↓ TICKER INTELLIGENCE &amp; ANALYTICS</span></a>
-    </section>
+                  <div class="chart-mode-overlay" id="chart-mode-overlay" role="group" aria-label="Chart Style">
+                    <button type="button" class="chart-mode-btn active" data-mode="candles" id="mode-candles-btn" title="Candlestick Chart (C)" aria-label="Candlestick Chart">
+                      <svg class="mode-icon-svg" viewBox="0 0 18 18" width="14" height="14" fill="none" aria-hidden="true">
+                        <line x1="5.5" y1="2" x2="5.5" y2="16" stroke="#22c55e" stroke-width="1.3" stroke-linecap="round"/>
+                        <rect x="3.75" y="5" width="3.5" height="7" fill="#22c55e" rx="0.5"/>
+                        <line x1="12.5" y1="2" x2="12.5" y2="16" stroke="#ef4444" stroke-width="1.3" stroke-linecap="round"/>
+                        <rect x="10.75" y="7" width="3.5" height="6.5" fill="#ef4444" rx="0.5"/>
+                      </svg>
+                    </button>
+                    <button type="button" class="chart-mode-btn" data-mode="baseline" id="mode-line-btn" title="Baseline Line Chart (L)" aria-label="Baseline Line Chart">
+                      <svg class="mode-icon-svg" viewBox="0 0 18 18" width="14" height="14" fill="none" aria-hidden="true">
+                        <line x1="1.5" y1="9" x2="16.5" y2="9" stroke="rgba(255, 255, 255, 0.35)" stroke-width="1" stroke-dasharray="2 1.5"/>
+                        <path d="M2.5 13.5 L6.5 5 L11 11 L15.5 3.5" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
 
-    <!-- DETAIL PANE (hidden until bucket clicked) -->
-    <aside id="detail-pane" aria-label="Bucket Print Details">
-      <div class="detail-header">
-        <div>
-          <div class="detail-ts" id="detail-ts">—</div>
-          <div class="detail-ticker" id="detail-ticker">NVDA</div>
-          <div class="detail-sub" id="detail-sub">—</div>
-        </div>
-        <button type="button" class="detail-close" id="detail-close-btn" aria-label="Close detail pane">✕</button>
-      </div>
+              <div id="xhair-readout">
+                <div>Hover chart to inspect OHLCV and off-exchange prints</div>
+              </div>
 
-      <div class="detail-section" id="detail-side-section">
-        <div class="section-label">Rule-Based Side (Lee-Ready + EMO + BVC)</div>
-        <div class="side-verdict-row">
-          <span class="side-verdict unk" id="detail-verdict">—</span>
-          <span class="conf-badge" id="detail-conf-badge">—</span>
-        </div>
+              <div class="chart-canvas-stage">
+                <div class="dp-profile-pill-legend" id="dp-overlay-badge">DP Levels Overlay · FINRA D</div>
+                <div id="candle-chart-wrap">
+                  <div id="empty-chart-msg">No cached bars for this window.</div>
+                </div>
 
-        <div class="side-row">
-          <div class="side-name"><span style="color:var(--green)">BUY</span><span class="pct" id="detail-buy-pct">0%</span></div>
-          <div class="bar-track"><div class="bar-fill buy" id="detail-buy-bar" style="width:0%"></div></div>
-        </div>
-        <div class="side-row">
-          <div class="side-name"><span style="color:var(--red)">SELL</span><span class="pct" id="detail-sell-pct">0%</span></div>
-          <div class="bar-track"><div class="bar-fill sell" id="detail-sell-bar" style="width:0%"></div></div>
-        </div>
-        <div class="side-row">
-          <div class="side-name"><span style="color:var(--grey)">UNKNOWN</span><span class="pct" id="detail-unk-pct">0%</span></div>
-          <div class="bar-track"><div class="bar-fill unk" id="detail-unk-bar" style="width:0%"></div></div>
-        </div>
+                <div class="chart-sub-label">
+                  <span>OFF-EXCHANGE % (FINRA D)</span>
+                  <span class="hint" id="oex-baseline-hint">BASELINE: —</span>
+                </div>
 
-        <div class="bvc-line" id="detail-bvc-line">BVC: — · Stale excluded: 0</div>
-      </div>
+                <div id="oex-chart-wrap"></div>
+              </div>
+            </section>
 
-      <div class="detail-section">
-        <div class="section-label">Bucket Metrics</div>
-        <div class="meta-grid">
-          <div class="meta-item"><div class="meta-k">OEX Volume</div><div class="meta-v" id="detail-oex-vol">—</div></div>
-          <div class="meta-item"><div class="meta-k">OEX %</div><div class="meta-v" style="color:var(--accent)" id="detail-oex-pct">—</div></div>
-          <div class="meta-item"><div class="meta-k">Large Prints</div><div class="meta-v" id="detail-prints-count">—</div></div>
-          <div class="meta-item"><div class="meta-k">Notional</div><div class="meta-v" id="detail-notional">—</div></div>
-          <div class="meta-item"><div class="meta-k">Baseline / Z</div><div class="meta-v" id="detail-baseline-z">—</div></div>
-          <div class="meta-item"><div class="meta-k">90s Programs</div><div class="meta-v" id="detail-programs">—</div></div>
-        </div>
-      </div>
+            <!-- LIVE FLOW TABLE (Screenshot 1 Table) -->
+            <section class="flow-section" id="flow-section" aria-label="Dark Pool Bucket Flow Table">
+              <div class="flow-filter-bar">
+                <div class="flow-filter-left">
+                  <span class="flow-filter-label">Filter · Dark Pool Flow</span>
+                  <div class="flow-filter-pills" id="flow-filter-pills" role="group" aria-label="Flow Side Filter">
+                    <button type="button" class="flow-pill active" data-filter="all">All</button>
+                    <button type="button" class="flow-pill" data-filter="flagged">Flagged Only</button>
+                    <button type="button" class="flow-pill" data-filter="BUY">Buy</button>
+                    <button type="button" class="flow-pill" data-filter="SELL">Sell</button>
+                    <button type="button" class="flow-pill" data-filter="MIXED">Mixed</button>
+                  </div>
+                </div>
 
-      <div class="trade-list-header">
-        <span>TIME</span><span>PRICE</span><span>SIZE</span><span>EMO</span><span>LR</span><span>TAGS</span>
-      </div>
-      <div id="trade-list-wrap"></div>
+                <div class="flow-live-badge" id="flow-count-badge">
+                  <span class="flow-live-dot"></span>
+                  <span id="flow-count-text">0 buckets</span>
+                </div>
+              </div>
 
-      <div id="limits-banner">
-        <button type="button" id="limits-banner-toggle">
-          <span>⚠ Known Limitations</span>
-          <span id="limits-chevron">hide</span>
-        </button>
-        <div id="limits-banner-body">
-          Many dark prints execute at midpoint — expect large UNKNOWN share (never forced).
-          Lee-Ready is ~75–85% accurate on lit trades and lower on dark prints.
-          FINRA off-exchange prints can be reported late; 1m placement is approximate.
-          Flagged areas show past volume anomalies, never future price direction.
-        </div>
-      </div>
-    </aside>
+              <div class="flow-table-scroll" id="flow-table-scroll">
+                <table class="flow-table">
+                  <thead>
+                    <tr>
+                      <th>Time · ET</th>
+                      <th>Ticker</th>
+                      <th>Side</th>
+                      <th class="num">Close</th>
+                      <th class="num">OEX %</th>
+                      <th class="num">Prints</th>
+                      <th class="num">DP Vol</th>
+                      <th class="num">Notional</th>
+                      <th class="num">Z-Score</th>
+                      <th>Tags</th>
+                    </tr>
+                  </thead>
+                  <tbody id="flow-table-body"></tbody>
+                </table>
+              </div>
+            </section>
 
-    </aside>
-
-  </main>
-
-  <!-- FULL-WIDTH TICKER INTELLIGENCE HUB -->
-  <section id="ticker-hub" aria-label="Ticker Intelligence Hub">
-
-    <!-- STICKY SUB-NAV DOCK -->
-    <nav class="hub-dock" aria-label="Hub Sections">
-      <div class="hub-dock-nav">
-        <a href="#app" class="hub-dock-link">∿ Chart</a>
-        <a href="#sec-facts" class="hub-dock-link active">⚡ Key Facts</a>
-        <a href="#sec-stats" class="hub-dock-link">📊 Key Stats</a>
-        <a href="#sec-analysts" class="hub-dock-link">🎯 Analyst Ratings</a>
-        <a href="#sec-darkpool" class="hub-dock-link">🔮 Dark Pool</a>
-        <a href="#sec-technicals" class="hub-dock-link">⏱ Technicals</a>
-        <a href="#sec-earnings" class="hub-dock-link">💰 Earnings</a>
-        <a href="#sec-financials" class="hub-dock-link">📑 Financials</a>
-        <a href="#sec-profile" class="hub-dock-link">🏢 Profile</a>
-        <a href="#sec-news" class="hub-dock-link">📰 News</a>
-      </div>
-      <div class="hub-dock-badge">
-        <span class="hub-pulse-dot"></span>
-        <span>LIVE TELEMETRY</span>
-      </div>
-    </nav>
-
-    <div class="hub-content">
-
-      <!-- HEADER STRIP -->
-      <header class="hub-header-banner">
-        <div class="hub-title-cluster">
-          <div class="hub-symbol-row">
-            <span class="hub-symbol" id="hub-symbol">NVDA</span>
-            <span class="hub-exch-badge" id="hub-exch">NASDAQ</span>
           </div>
-          <div class="hub-company-name" id="hub-company-name">NVIDIA Corporation</div>
-          <div class="hub-meta-tags">
-            <span id="hub-sector">Technology</span>
-            <span>·</span>
-            <span id="hub-industry">Semiconductors</span>
-          </div>
-        </div>
-        <div class="hub-price-cluster">
-          <span class="hub-spot-price" id="hub-spot-price">—</span>
-          <span class="hub-change flat" id="hub-change">—</span>
-        </div>
-      </header>
 
-      <!-- SECTION 1: KEY FACTS FOR TODAY -->
-      <section class="hub-section" id="sec-facts" aria-label="Key Facts for Today">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">⚡</span>
-            <span class="hub-sec-title">Key Facts for Today</span>
-          </div>
-          <span class="hub-sec-badge">EXECUTIVE INTELLIGENCE</span>
-        </div>
-        <div class="facts-grid" id="hub-facts-list">
-          <div class="tp-empty">Synthesizing live daily market telemetry…</div>
-        </div>
-      </section>
-
-      <!-- SECTION 2: KEY STATS -->
-      <section class="hub-section" id="sec-stats" aria-label="Key Statistics">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">📊</span>
-            <span class="hub-sec-title">Key Statistics</span>
-          </div>
-          <span class="hub-sec-badge">TRADINGVIEW SUITE</span>
-        </div>
-        <div class="stats-categories-grid">
-          <div class="stats-cat-box">
-            <div class="stats-cat-title">Valuation Multiples</div>
-            <div class="stats-kv-list" id="stats-valuation-list"></div>
-          </div>
-          <div class="stats-cat-box">
-            <div class="stats-cat-title">Profitability &amp; Margins</div>
-            <div class="stats-kv-list" id="stats-profitability-list"></div>
-          </div>
-          <div class="stats-cat-box">
-            <div class="stats-cat-title">Share Structure &amp; Short Interest</div>
-            <div class="stats-kv-list" id="stats-share-list"></div>
-          </div>
-          <div class="stats-cat-box">
-            <div class="stats-cat-title">Trading Liquidity &amp; Range Dynamics</div>
-            <div class="stats-kv-list" id="stats-trading-list"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- SECTION 3: ANALYST RATINGS -->
-      <section class="hub-section" id="sec-analysts" aria-label="Analyst Ratings">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">🎯</span>
-            <span class="hub-sec-title">Analyst Ratings &amp; Price Targets</span>
-          </div>
-          <span class="hub-sec-badge">TIPRANKS CONSENSUS</span>
-        </div>
-        <div class="analyst-overview-row">
-          <div class="analyst-consensus-card">
-            <div class="consensus-score-circle" id="analyst-score-circle">4.5</div>
-            <div class="consensus-label" id="analyst-consensus-label">STRONG BUY</div>
-            <div class="consensus-sub" id="analyst-total-txt">Based on 38 Wall Street analysts</div>
-          </div>
-          <div class="target-horizon-card">
-            <div class="target-horizon-header">
-              <span class="stats-kv-k">Consensus 12-Month Target</span>
-              <span class="target-upside-badge" id="analyst-target-upside">—</span>
+          <!-- RIGHT INSPECTOR PANEL (Screenshot 1 Right Column) -->
+          <aside id="detail-pane" aria-label="Bucket Print Inspector">
+            <div class="detail-header">
+              <div>
+                <div class="detail-title-row">
+                  <span class="detail-ticker" id="detail-ticker">NVDA</span>
+                  <span class="detail-sub" id="detail-sub">—</span>
+                </div>
+                <div class="detail-ts" id="detail-ts">Select a flagged zone or flow row</div>
+              </div>
+              <button type="button" class="detail-close" id="detail-close-btn" aria-label="Collapse inspector">✕</button>
             </div>
-            <div class="target-avg-big" id="analyst-target-avg">—</div>
-            <div class="target-span-bar">
-              <div class="target-span-point"><span class="target-span-lbl">Lowest Target</span><span id="analyst-target-low">—</span></div>
-              <div class="target-span-point"><span class="target-span-lbl">Current Spot</span><span id="analyst-target-spot" style="color:var(--accent)">—</span></div>
-              <div class="target-span-point" style="text-align:right"><span class="target-span-lbl">Highest Target</span><span id="analyst-target-high">—</span></div>
+
+            <div class="detail-section" id="detail-side-section">
+              <div class="inspector-top-row">
+                <span class="inspector-subtitle">Institutional Flow · Lee-Ready + EMO</span>
+                <div id="detail-top-badges">
+                  <span class="uw-tag slate" id="detail-conf-badge">—</span>
+                </div>
+              </div>
+
+              <div class="inspector-hero-row">
+                <span class="inspector-hero-num" id="detail-notional-hero">—</span>
+                <span class="side-verdict unk" id="detail-verdict">—</span>
+              </div>
+
+              <div class="inspector-range-bar">
+                <span style="color:var(--green-bright)" id="detail-buy-pct">Buy 0%</span>
+                <div class="inspector-range-track">
+                  <div class="inspector-range-fill" id="detail-buy-bar" style="width:0%"></div>
+                  <div class="inspector-range-marker" id="detail-balance-marker" style="left:50%"></div>
+                </div>
+                <span style="color:var(--red-bright)" id="detail-sell-pct">Sell 0%</span>
+              </div>
+
+              <div class="inspector-summary-line" id="detail-summary-line">
+                Click any purple zone on the chart or row in the table to inspect NBBO-classified prints.
+              </div>
             </div>
+
+            <!-- Screenshot 1 Diagnostic Rows -->
+            <div class="diag-block">
+              <div class="diag-head">
+                <span class="diag-q">BVC Volume Validation?</span>
+                <span class="uw-tag slate" id="detail-bvc-badge">—</span>
+              </div>
+              <div class="diag-body" id="detail-bvc-line">BVC: — · Stale excluded: 0</div>
+            </div>
+
+            <div class="diag-block">
+              <div class="diag-head">
+                <span class="diag-q">90s Program Clusters?</span>
+                <span class="uw-tag purple" id="detail-programs-badge">0 clusters</span>
+              </div>
+              <div class="diag-body" id="detail-programs-desc">Printed alone, or awaiting bucket inspection.</div>
+            </div>
+
+            <!-- 4x2 Metrics Mini Grid -->
+            <div class="inspector-stats-grid">
+              <div><div class="ins-stat-k">OEX Vol</div><div class="ins-stat-v blue" id="detail-oex-vol">—</div></div>
+              <div><div class="ins-stat-k">Notional</div><div class="ins-stat-v" id="detail-notional">—</div></div>
+              <div><div class="ins-stat-k">OEX %</div><div class="ins-stat-v accent" id="detail-oex-pct">—</div></div>
+              <div><div class="ins-stat-k">Prints ≥Blk</div><div class="ins-stat-v" id="detail-prints-count">—</div></div>
+              <div><div class="ins-stat-k">Baseline / Z</div><div class="ins-stat-v" id="detail-baseline-z">—</div></div>
+              <div><div class="ins-stat-k">Programs</div><div class="ins-stat-v" id="detail-programs">—</div></div>
+              <div><div class="ins-stat-k">Mid/Unk %</div><div class="ins-stat-v" id="detail-unk-pct">—</div></div>
+              <div><div class="ins-stat-k">Quotes</div><div class="ins-stat-v" id="detail-quotes-enriched">—</div></div>
+            </div>
+
+            <div class="trade-list-header">
+              <span>TIME</span><span>PRICE</span><span>SIZE</span><span>EMO</span><span>LR</span><span>TAGS</span>
+            </div>
+            <div id="trade-list-wrap">
+              <div class="detail-empty">Click any flagged bucket to inspect classified FINRA Facility D prints.</div>
+            </div>
+
+            <div id="limits-banner">
+              <button type="button" id="limits-banner-toggle">
+                <span>⚠ Methodology &amp; Limits</span>
+                <span id="limits-chevron">hide</span>
+              </button>
+              <div id="limits-banner-body">
+                Midpoint dark prints remain UNKNOWN (never forced). FINRA off-exchange trades can report late; flagged buckets indicate anomalous volume, not guaranteed direction.
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- VIEW 3: MULTI-CHARTS MATRIX (Screenshot 5) -->
+      <div class="ws-panel" id="view-charts">
+        <div class="multicharts-header">
+          <div>
+            <strong style="color:var(--tw);font-size:13px">Multi-Panel Market Watch</strong>
+            <span style="color:var(--ts);font-size:12px;margin-left:10px">Click any chart card header to load full dark pool flow for that ticker.</span>
           </div>
-          <div class="ratings-dist-card">
-            <span class="stats-kv-k">Analyst Recommendations</span>
-            <div class="ratings-bar-stacked">
-              <div class="ratings-bar-buy" id="ratings-bar-buy" style="width:70%"></div>
-              <div class="ratings-bar-hold" id="ratings-bar-hold" style="width:25%"></div>
-              <div class="ratings-bar-sell" id="ratings-bar-sell" style="width:5%"></div>
+          <span class="uw-tag blue" id="mc-tf-badge">TIMEFRAME · 1H</span>
+        </div>
+        <div class="multicharts-grid" id="multicharts-grid"></div>
+      </div>
+
+      <!-- VIEW 4: DARK POOL PROFILE (Screenshots 3 & 4) -->
+      <div class="ws-panel" id="view-darkpool">
+        <div class="dp-hub-grid">
+          <div class="dp-panel-card">
+            <div class="dp-panel-head">
+              <div>
+                <div class="dp-panel-title">Dark Pool Volume by Price</div>
+                <div class="dp-panel-sub" id="dp-vbp-sub">FINRA Facility D institutional execution clusters</div>
+              </div>
+              <span class="uw-tag purple" id="dp-vbp-poc-tag">POC —</span>
             </div>
-            <div class="ratings-legend-row">
-              <span id="ratings-txt-buy" style="color:#22c55e">Buy: —</span>
-              <span id="ratings-txt-hold" style="color:#eab308">Hold: —</span>
-              <span id="ratings-txt-sell" style="color:#ef4444">Sell: —</span>
+            <div class="dp-vbp-chart" id="dp-vbp-chart">
+              <div class="tp-empty">Scanning FINRA Facility D price clusters…</div>
+            </div>
+            <div class="dp-check-list">
+              <div class="dp-check-item"><span class="dp-check-icon">✓</span><span>FINRA/Nasdaq TRF off-exchange prints anchored to exact execution price nodes</span></div>
+              <div class="dp-check-item"><span class="dp-check-icon">✓</span><span>Point-of-Control (POC) node highlighted where heaviest institutional liquidity printed</span></div>
             </div>
           </div>
-        </div>
-        <div class="hub-sec-header" style="margin-top:12px">
-          <span class="stats-cat-title" style="border-bottom:none;padding-bottom:0">Recent Wall Street Analyst Coverage</span>
-        </div>
-        <div class="hub-table-wrap">
-          <table class="hub-table">
-            <thead>
-              <tr><th>Analyst</th><th>Firm</th><th>Rank</th><th>Action</th><th>Target</th><th>Date</th></tr>
-            </thead>
-            <tbody id="analyst-table-body"></tbody>
-          </table>
-        </div>
-      </section>
 
-      <!-- SECTION 4: DARK POOL FOOTPRINT -->
-      <section class="hub-section" id="sec-darkpool" aria-label="Dark Pool Footprint">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">🔮</span>
-            <span class="hub-sec-title">Proprietary Dark Pool &amp; Off-Exchange Footprint</span>
-          </div>
-          <span class="hub-sec-badge">FINRA FACILITY D</span>
-        </div>
-        <div class="dp-metrics-row">
-          <div class="dp-stat-card"><span class="dp-stat-k">Session Off-Exchange %</span><span class="dp-stat-v accent" id="dp-oex-pct-val">—</span></div>
-          <div class="dp-stat-card"><span class="dp-stat-k">Off-Exchange Volume</span><span class="dp-stat-v" id="dp-oex-vol-val">—</span></div>
-          <div class="dp-stat-card"><span class="dp-stat-k">20D Avg Dollar Volume</span><span class="dp-stat-v" id="dp-notional-val">—</span></div>
-          <div class="dp-stat-card"><span class="dp-stat-k">Institutional Net Flow</span><span class="dp-stat-v" id="dp-bias-val">ACCUMULATION</span></div>
-        </div>
-        <div class="dp-flow-bar-wrap">
-          <div class="stats-kv-k">Directional Flow Classification (Lee-Ready + EMO + BVC)</div>
-          <div class="dp-flow-bar-track">
-            <div class="dp-flow-buy" id="dp-flow-buy-bar" style="width:0%"></div>
-            <div class="dp-flow-sell" id="dp-flow-sell-bar" style="width:0%"></div>
-            <div class="dp-flow-unk" id="dp-flow-unk-bar" style="width:100%"></div>
-          </div>
-          <div class="dp-flow-legend">
-            <span id="dp-flow-buy-txt" style="color:#22c55e">Institutional Buy: 0%</span>
-            <span id="dp-flow-sell-txt" style="color:#ef4444">Institutional Sell: 0%</span>
-            <span id="dp-flow-unk-txt" style="color:#64748b">Cross / Unknown: 0%</span>
-          </div>
-        </div>
-        <div class="hub-sec-header" style="margin-top:12px">
-          <span class="stats-cat-title" style="border-bottom:none;padding-bottom:0">Institutional Execution Price Clusters (Support / Resistance Bands)</span>
-        </div>
-        <div class="hub-table-wrap">
-          <table class="hub-table">
-            <thead>
-              <tr><th>Price Level</th><th>Dark Pool Volume</th><th>Total Notional</th><th>Share % of DP</th><th>Dominant Side</th><th>S/R Role</th></tr>
-            </thead>
-            <tbody id="dp-clusters-body"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECTION 5: TECHNICALS SUITE -->
-      <section class="hub-section" id="sec-technicals" aria-label="Technicals Suite">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">⏱</span>
-            <span class="hub-sec-title">Technicals Suite &amp; Oscillators</span>
-          </div>
-          <span class="hub-sec-badge">QUANTITATIVE GAUGES</span>
-        </div>
-        <div class="tech-gauges-row">
-          <div class="tech-gauge-card">
-            <span class="tech-gauge-title">Summary Technical Rating</span>
-            <svg class="tech-gauge-svg" id="gauge-summary-svg" viewBox="0 0 140 75"></svg>
-            <span class="tech-verdict-pill neutral" id="tech-summary-pill">NEUTRAL</span>
-          </div>
-          <div class="tech-gauge-card">
-            <span class="tech-gauge-title">Oscillators Score</span>
-            <svg class="tech-gauge-svg" id="gauge-oscillators-svg" viewBox="0 0 140 75"></svg>
-            <span class="tech-verdict-pill neutral" id="tech-oscillators-pill">NEUTRAL</span>
-          </div>
-          <div class="tech-gauge-card">
-            <span class="tech-gauge-title">Moving Averages Rating</span>
-            <svg class="tech-gauge-svg" id="gauge-mas-svg" viewBox="0 0 140 75"></svg>
-            <span class="tech-verdict-pill neutral" id="tech-mas-pill">NEUTRAL</span>
-          </div>
-        </div>
-        <div class="tech-tabs-bar">
-          <button type="button" class="tech-tab-btn active" data-tab="oscillators">Oscillators (10)</button>
-          <button type="button" class="tech-tab-btn" data-tab="mas">Moving Averages (12)</button>
-          <button type="button" class="tech-tab-btn" data-tab="pivots">Pivot Points (4 Systems)</button>
-        </div>
-        <div class="hub-table-wrap" id="tech-tables-content"></div>
-      </section>
-
-      <!-- SECTION 6: LATEST EARNINGS -->
-      <section class="hub-section" id="sec-earnings" aria-label="Latest Earnings">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">💰</span>
-            <span class="hub-sec-title">Latest Earnings &amp; Historical Surprise Track</span>
-          </div>
-          <span class="hub-sec-badge">NASDAQ CONSENSUS</span>
-        </div>
-        <div class="earnings-top-row">
-          <div class="earnings-highlight-card">
-            <span class="earnings-hl-k">Upcoming Earnings Date</span>
-            <span class="earnings-hl-v" id="earn-upcoming-date">—</span>
-          </div>
-          <div class="earnings-highlight-card">
-            <span class="earnings-hl-k">Consensus EPS Estimate</span>
-            <span class="earnings-hl-v" id="earn-upcoming-eps">—</span>
-          </div>
-          <div class="earnings-highlight-card">
-            <span class="earnings-hl-k">Consensus Revenue Estimate</span>
-            <span class="earnings-hl-v" id="earn-upcoming-rev">—</span>
-          </div>
-        </div>
-        <div class="hub-sec-header" style="margin-top:12px">
-          <span class="stats-cat-title" style="border-bottom:none;padding-bottom:0">Historical Earnings Forecast &amp; Track</span>
-        </div>
-        <div class="hub-table-wrap">
-          <table class="hub-table">
-            <thead>
-              <tr><th>Fiscal Quarter</th><th>Report Date</th><th>EPS Estimate</th><th>Reported EPS</th><th>Coverage</th></tr>
-            </thead>
-            <tbody id="earn-history-body"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECTION 7: FINANCIAL STATEMENTS -->
-      <section class="hub-section" id="sec-financials" aria-label="Financial Statements">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">📑</span>
-            <span class="hub-sec-title">Financial Highlights &amp; Income Statement</span>
-          </div>
-          <span class="hub-sec-badge">TRADINGVIEW METRICS</span>
-        </div>
-        <div class="financials-grid">
-          <div class="financials-col">
-            <div class="financials-col-title">Income Statement (TTM)</div>
-            <div class="stats-kv-list">
-              <div class="stats-kv-row"><span class="stats-kv-k">Total Revenue</span><span class="stats-kv-v" id="fin-revenue">—</span></div>
-              <div class="stats-kv-row"><span class="stats-kv-k">Gross Profit</span><span class="stats-kv-v" id="fin-gross-profit">—</span></div>
-              <div class="stats-kv-row"><span class="stats-kv-k">Operating Income</span><span class="stats-kv-v" id="fin-operating-income">—</span></div>
-              <div class="stats-kv-row"><span class="stats-kv-k">Net Income</span><span class="stats-kv-v" id="fin-net-income">—</span></div>
+          <div class="dp-panel-card">
+            <div class="dp-panel-head">
+              <div>
+                <div class="dp-panel-title">Directional Flow Breakdown</div>
+                <div class="dp-panel-sub">Lee-Ready + EMO + BVC session classification</div>
+              </div>
+              <span class="uw-tag slate" id="dp-view-bias-tag">—</span>
             </div>
-          </div>
-          <div class="financials-col">
-            <div class="financials-col-title">Operating Ratios &amp; Margins</div>
-            <div class="stats-kv-list">
-              <div class="stats-kv-row"><span class="stats-kv-k">Gross Margin</span><span class="stats-kv-v" id="fin-gross-margin">—</span></div>
-              <div class="stats-kv-row"><span class="stats-kv-k">Operating Margin</span><span class="stats-kv-v" id="fin-operating-margin">—</span></div>
-              <div class="stats-kv-row"><span class="stats-kv-k">Net Profit Margin</span><span class="stats-kv-v" id="fin-net-margin">—</span></div>
+
+            <div class="dp-donut-wrap">
+              <div class="dp-donut-svg-box">
+                <svg id="dp-donut-svg" viewBox="0 0 100 100" width="96" height="96"></svg>
+                <div class="dp-donut-center">
+                  <span class="dp-donut-num" id="dp-donut-total">—</span>
+                  <span class="dp-donut-lbl">OEX %</span>
+                </div>
+              </div>
+              <div class="dp-donut-legend" id="dp-donut-legend">
+                <div class="dp-donut-row"><span class="dp-donut-k"><span class="dp-dot" style="background:var(--green)"></span>Institutional Buy</span><span class="dp-donut-v" id="dp-leg-buy">0%</span></div>
+                <div class="dp-donut-row"><span class="dp-donut-k"><span class="dp-dot" style="background:var(--red)"></span>Institutional Sell</span><span class="dp-donut-v" id="dp-leg-sell">0%</span></div>
+                <div class="dp-donut-row"><span class="dp-donut-k"><span class="dp-dot" style="background:var(--grey)"></span>Midpoint / Cross</span><span class="dp-donut-v" id="dp-leg-unk">0%</span></div>
+              </div>
+            </div>
+
+            <div class="dp-metrics-row" style="grid-template-columns:repeat(2,1fr)">
+              <div class="dp-stat-card"><span class="dp-stat-k">Session OEX Vol</span><span class="dp-stat-v accent" id="dp-view-oex-vol">—</span></div>
+              <div class="dp-stat-card"><span class="dp-stat-k">20D Avg $ Volume</span><span class="dp-stat-v" id="dp-view-adv-dlr">—</span></div>
+              <div class="dp-stat-card"><span class="dp-stat-k">Total Session Vol</span><span class="dp-stat-v" id="dp-view-tot-vol">—</span></div>
+              <div class="dp-stat-card"><span class="dp-stat-k">Flagged Anomalies</span><span class="dp-stat-v" id="dp-view-flagged">—</span></div>
             </div>
           </div>
         </div>
-      </section>
 
-      <!-- SECTION 8: COMPANY PROFILE -->
-      <section class="hub-section" id="sec-profile" aria-label="Company Profile">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">🏢</span>
-            <span class="hub-sec-title">Company Profile, Leadership &amp; Governance</span>
+        <div class="hub-section" style="margin:16px 18px 20px">
+          <div class="hub-sec-header">
+            <div class="hub-sec-title-group">
+              <span class="hub-sec-title">Institutional Execution Price Clusters (Support / Resistance Bands)</span>
+            </div>
+            <span class="hub-sec-badge">FINRA FACILITY D</span>
           </div>
-          <span class="hub-sec-badge">CORPORATE FACTS</span>
+          <div class="hub-table-wrap">
+            <table class="hub-table">
+              <thead>
+                <tr><th>Price Level</th><th>Dark Pool Volume</th><th>Total Notional</th><th>Share % of DP</th><th>Dominant Side</th><th>S/R Role</th></tr>
+              </thead>
+              <tbody id="dp-view-clusters-body"></tbody>
+            </table>
+          </div>
         </div>
-        <div class="profile-overview-text" id="profile-desc">Loading company profile…</div>
-        <div class="profile-meta-grid">
-          <div class="profile-meta-box"><span class="profile-meta-k">Chief Executive Officer</span><span class="profile-meta-v" id="profile-ceo">—</span></div>
-          <div class="profile-meta-box"><span class="profile-meta-k">Full-Time Employees</span><span class="profile-meta-v" id="profile-employees">—</span></div>
-          <div class="profile-meta-box"><span class="profile-meta-k">Headquarters</span><span class="profile-meta-v" id="profile-hq">—</span></div>
-          <div class="profile-meta-box"><span class="profile-meta-k">Official Website</span><span class="profile-meta-v" id="profile-website">—</span></div>
-        </div>
-      </section>
+      </div>
 
-      <!-- SECTION 9: NEWS RADAR -->
-      <section class="hub-section" id="sec-news" aria-label="Curated News Stream">
-        <div class="hub-sec-header">
-          <div class="hub-sec-title-group">
-            <span class="hub-sec-icon">📰</span>
-            <span class="hub-sec-title">Catalysts &amp; Real-Time News Radar</span>
+      <!-- VIEW 5: TICKER INTELLIGENCE HUB (Screenshots 3 & 4 Cards) -->
+      <div class="ws-panel" id="view-intel">
+        <section id="ticker-hub" aria-label="Ticker Intelligence Hub">
+          <nav class="hub-dock" aria-label="Hub Sections">
+            <div class="hub-dock-nav">
+              <a href="#sec-facts" class="hub-dock-link active">⚡ Key Facts</a>
+              <a href="#sec-stats" class="hub-dock-link">📊 Key Stats</a>
+              <a href="#sec-analysts" class="hub-dock-link">🎯 Analyst Ratings</a>
+              <a href="#sec-darkpool" class="hub-dock-link">🔮 Dark Pool</a>
+              <a href="#sec-technicals" class="hub-dock-link">⏱ Technicals</a>
+              <a href="#sec-earnings" class="hub-dock-link">💰 Earnings</a>
+              <a href="#sec-financials" class="hub-dock-link">📑 Financials</a>
+              <a href="#sec-profile" class="hub-dock-link">🏢 Profile</a>
+              <a href="#sec-news" class="hub-dock-link">📰 News</a>
+            </div>
+            <div class="hub-dock-badge">
+              <span class="hub-pulse-dot"></span>
+              <span>LIVE TELEMETRY</span>
+            </div>
+          </nav>
+
+          <div class="hub-content">
+            <header class="hub-header-banner">
+              <div class="hub-title-cluster">
+                <div class="hub-symbol-row">
+                  <span class="hub-symbol" id="hub-symbol">NVDA</span>
+                  <span class="hub-exch-badge" id="hub-exch">NASDAQ</span>
+                </div>
+                <div class="hub-company-name" id="hub-company-name">NVIDIA Corporation</div>
+                <div class="hub-meta-tags">
+                  <span id="hub-sector">Technology</span>
+                  <span>·</span>
+                  <span id="hub-industry">Semiconductors</span>
+                </div>
+              </div>
+              <div class="hub-price-cluster">
+                <span class="hub-spot-price" id="hub-spot-price">—</span>
+                <span class="hub-change flat" id="hub-change">—</span>
+              </div>
+            </header>
+
+            <section class="hub-section" id="sec-facts">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">⚡</span><span class="hub-sec-title">Key Facts for Today</span></div>
+                <span class="hub-sec-badge">EXECUTIVE INTELLIGENCE</span>
+              </div>
+              <div class="facts-grid" id="hub-facts-list">
+                <div class="tp-empty">Synthesizing live daily market telemetry…</div>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-stats">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">📊</span><span class="hub-sec-title">Key Statistics</span></div>
+                <span class="hub-sec-badge">VALUATION &amp; LIQUIDITY</span>
+              </div>
+              <div class="stats-categories-grid">
+                <div class="stats-cat-box"><div class="stats-cat-title">Valuation Multiples</div><div class="stats-kv-list" id="stats-valuation-list"></div></div>
+                <div class="stats-cat-box"><div class="stats-cat-title">Profitability &amp; Margins</div><div class="stats-kv-list" id="stats-profitability-list"></div></div>
+                <div class="stats-cat-box"><div class="stats-cat-title">Share Structure &amp; Short Interest</div><div class="stats-kv-list" id="stats-share-list"></div></div>
+                <div class="stats-cat-box"><div class="stats-cat-title">Trading Liquidity &amp; Range Dynamics</div><div class="stats-kv-list" id="stats-trading-list"></div></div>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-analysts">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">🎯</span><span class="hub-sec-title">Analyst Ratings &amp; Price Targets</span></div>
+                <span class="hub-sec-badge">TIPRANKS CONSENSUS</span>
+              </div>
+              <div class="analyst-overview-row">
+                <div class="analyst-consensus-card">
+                  <div class="consensus-score-circle" id="analyst-score-circle">4.5</div>
+                  <div class="consensus-label" id="analyst-consensus-label">STRONG BUY</div>
+                  <div class="consensus-sub" id="analyst-total-txt">Based on Wall Street analysts</div>
+                </div>
+                <div class="target-horizon-card">
+                  <div class="target-horizon-header">
+                    <span class="stats-kv-k">Consensus 12-Month Target</span>
+                    <span class="target-upside-badge" id="analyst-target-upside">—</span>
+                  </div>
+                  <div class="target-avg-big" id="analyst-target-avg">—</div>
+                  <div class="target-span-bar">
+                    <div class="target-span-point"><span class="target-span-lbl">Lowest Target</span><span id="analyst-target-low">—</span></div>
+                    <div class="target-span-point"><span class="target-span-lbl">Current Spot</span><span id="analyst-target-spot" style="color:var(--accent)">—</span></div>
+                    <div class="target-span-point" style="text-align:right"><span class="target-span-lbl">Highest Target</span><span id="analyst-target-high">—</span></div>
+                  </div>
+                </div>
+                <div class="ratings-dist-card">
+                  <span class="stats-kv-k">Analyst Recommendations</span>
+                  <div class="ratings-bar-stacked">
+                    <div class="ratings-bar-buy" id="ratings-bar-buy" style="width:70%"></div>
+                    <div class="ratings-bar-hold" id="ratings-bar-hold" style="width:25%"></div>
+                    <div class="ratings-bar-sell" id="ratings-bar-sell" style="width:5%"></div>
+                  </div>
+                  <div class="ratings-legend-row">
+                    <span id="ratings-txt-buy" style="color:#22c55e">Buy: —</span>
+                    <span id="ratings-txt-hold" style="color:#eab308">Hold: —</span>
+                    <span id="ratings-txt-sell" style="color:#ef4444">Sell: —</span>
+                  </div>
+                </div>
+              </div>
+              <div class="hub-table-wrap">
+                <table class="hub-table">
+                  <thead><tr><th>Analyst</th><th>Firm</th><th>Rank</th><th>Action</th><th>Target</th><th>Date</th></tr></thead>
+                  <tbody id="analyst-table-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-darkpool">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">🔮</span><span class="hub-sec-title">Proprietary Dark Pool &amp; Off-Exchange Footprint</span></div>
+                <span class="hub-sec-badge">FINRA FACILITY D</span>
+              </div>
+              <div style="padding:16px 18px 0">
+                <div class="dp-metrics-row">
+                  <div class="dp-stat-card"><span class="dp-stat-k">Session Off-Exchange %</span><span class="dp-stat-v accent" id="dp-oex-pct-val">—</span></div>
+                  <div class="dp-stat-card"><span class="dp-stat-k">Off-Exchange Volume</span><span class="dp-stat-v" id="dp-oex-vol-val">—</span></div>
+                  <div class="dp-stat-card"><span class="dp-stat-k">20D Avg Dollar Volume</span><span class="dp-stat-v" id="dp-notional-val">—</span></div>
+                  <div class="dp-stat-card"><span class="dp-stat-k">Institutional Net Flow</span><span class="dp-stat-v" id="dp-bias-val">ACCUMULATION</span></div>
+                </div>
+              </div>
+              <div style="padding:14px 18px 16px">
+                <div class="stats-kv-k">Directional Flow Classification (Lee-Ready + EMO + BVC)</div>
+                <div class="dp-flow-bar-track">
+                  <div class="dp-flow-buy" id="dp-flow-buy-bar" style="width:0%"></div>
+                  <div class="dp-flow-sell" id="dp-flow-sell-bar" style="width:0%"></div>
+                  <div class="dp-flow-unk" id="dp-flow-unk-bar" style="width:100%"></div>
+                </div>
+                <div class="dp-flow-legend">
+                  <span id="dp-flow-buy-txt" style="color:#22c55e">Institutional Buy: 0%</span>
+                  <span id="dp-flow-sell-txt" style="color:#ef4444">Institutional Sell: 0%</span>
+                  <span id="dp-flow-unk-txt" style="color:#64748b">Cross / Unknown: 0%</span>
+                </div>
+              </div>
+              <div class="hub-table-wrap">
+                <table class="hub-table">
+                  <thead><tr><th>Price Level</th><th>Dark Pool Volume</th><th>Total Notional</th><th>Share % of DP</th><th>Dominant Side</th><th>S/R Role</th></tr></thead>
+                  <tbody id="dp-clusters-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-technicals">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">⏱</span><span class="hub-sec-title">Technicals Suite &amp; Oscillators</span></div>
+                <span class="hub-sec-badge">QUANTITATIVE GAUGES</span>
+              </div>
+              <div class="tech-gauges-row">
+                <div class="tech-gauge-card"><span class="tech-gauge-title">Summary Technical Rating</span><svg class="tech-gauge-svg" id="gauge-summary-svg" viewBox="0 0 140 75"></svg><span class="tech-verdict-pill neutral" id="tech-summary-pill">NEUTRAL</span></div>
+                <div class="tech-gauge-card"><span class="tech-gauge-title">Oscillators Score</span><svg class="tech-gauge-svg" id="gauge-oscillators-svg" viewBox="0 0 140 75"></svg><span class="tech-verdict-pill neutral" id="tech-oscillators-pill">NEUTRAL</span></div>
+                <div class="tech-gauge-card"><span class="tech-gauge-title">Moving Averages Rating</span><svg class="tech-gauge-svg" id="gauge-mas-svg" viewBox="0 0 140 75"></svg><span class="tech-verdict-pill neutral" id="tech-mas-pill">NEUTRAL</span></div>
+              </div>
+              <div class="tech-tabs-bar">
+                <button type="button" class="tech-tab-btn active" data-tab="oscillators">Oscillators (10)</button>
+                <button type="button" class="tech-tab-btn" data-tab="mas">Moving Averages (12)</button>
+                <button type="button" class="tech-tab-btn" data-tab="pivots">Pivot Points (4 Systems)</button>
+              </div>
+              <div class="hub-table-wrap" id="tech-tables-content"></div>
+            </section>
+
+            <section class="hub-section" id="sec-earnings">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">💰</span><span class="hub-sec-title">Latest Earnings &amp; Historical Surprise Track</span></div>
+                <span class="hub-sec-badge">NASDAQ CONSENSUS</span>
+              </div>
+              <div class="earnings-top-row">
+                <div class="earnings-highlight-card"><span class="earnings-hl-k">Upcoming Earnings Date</span><span class="earnings-hl-v" id="earn-upcoming-date">—</span></div>
+                <div class="earnings-highlight-card"><span class="earnings-hl-k">Consensus EPS Estimate</span><span class="earnings-hl-v" id="earn-upcoming-eps">—</span></div>
+                <div class="earnings-highlight-card"><span class="earnings-hl-k">Consensus Revenue Estimate</span><span class="earnings-hl-v" id="earn-upcoming-rev">—</span></div>
+              </div>
+              <div class="hub-table-wrap">
+                <table class="hub-table">
+                  <thead><tr><th>Fiscal Quarter</th><th>Report Date</th><th>EPS Estimate</th><th>Reported EPS</th><th>Coverage</th></tr></thead>
+                  <tbody id="earn-history-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-financials">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">📑</span><span class="hub-sec-title">Financial Highlights &amp; Income Statement</span></div>
+                <span class="hub-sec-badge">INCOME STATEMENT</span>
+              </div>
+              <div class="financials-grid">
+                <div class="financials-col">
+                  <div class="financials-col-title">Income Statement (TTM)</div>
+                  <div class="stats-kv-list">
+                    <div class="stats-kv-row"><span class="stats-kv-k">Total Revenue</span><span class="stats-kv-v" id="fin-revenue">—</span></div>
+                    <div class="stats-kv-row"><span class="stats-kv-k">Gross Profit</span><span class="stats-kv-v" id="fin-gross-profit">—</span></div>
+                    <div class="stats-kv-row"><span class="stats-kv-k">Operating Income</span><span class="stats-kv-v" id="fin-operating-income">—</span></div>
+                    <div class="stats-kv-row"><span class="stats-kv-k">Net Income</span><span class="stats-kv-v" id="fin-net-income">—</span></div>
+                  </div>
+                </div>
+                <div class="financials-col">
+                  <div class="financials-col-title">Operating Ratios &amp; Margins</div>
+                  <div class="stats-kv-list">
+                    <div class="stats-kv-row"><span class="stats-kv-k">Gross Margin</span><span class="stats-kv-v" id="fin-gross-margin">—</span></div>
+                    <div class="stats-kv-row"><span class="stats-kv-k">Operating Margin</span><span class="stats-kv-v" id="fin-operating-margin">—</span></div>
+                    <div class="stats-kv-row"><span class="stats-kv-k">Net Profit Margin</span><span class="stats-kv-v" id="fin-net-margin">—</span></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-profile">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">🏢</span><span class="hub-sec-title">Company Profile, Leadership &amp; Governance</span></div>
+                <span class="hub-sec-badge">CORPORATE FACTS</span>
+              </div>
+              <div class="profile-overview-text" id="profile-desc">Loading company profile…</div>
+              <div class="profile-meta-grid">
+                <div class="profile-meta-box"><span class="profile-meta-k">Chief Executive Officer</span><span class="profile-meta-v" id="profile-ceo">—</span></div>
+                <div class="profile-meta-box"><span class="profile-meta-k">Full-Time Employees</span><span class="profile-meta-v" id="profile-employees">—</span></div>
+                <div class="profile-meta-box"><span class="profile-meta-k">Headquarters</span><span class="profile-meta-v" id="profile-hq">—</span></div>
+                <div class="profile-meta-box"><span class="profile-meta-k">Official Website</span><span class="profile-meta-v" id="profile-website">—</span></div>
+              </div>
+            </section>
+
+            <section class="hub-section" id="sec-news">
+              <div class="hub-sec-header">
+                <div class="hub-sec-title-group"><span class="hub-sec-icon">📰</span><span class="hub-sec-title">Catalysts &amp; Real-Time News Radar</span></div>
+                <span class="hub-sec-badge">CURATED STREAM</span>
+              </div>
+              <div class="news-cards-grid" id="hub-news-grid">
+                <div class="tp-empty">Curating real-time financial headlines…</div>
+              </div>
+            </section>
           </div>
-          <span class="hub-sec-badge">CURATED STREAM</span>
-        </div>
-        <div class="news-cards-grid" id="hub-news-grid">
-          <div class="tp-empty">Curating real-time financial headlines…</div>
-        </div>
-      </section>
+        </section>
+      </div>
 
     </div>
-  </section>
-
-  <!-- BACK TO CHART FLOATING BUTTON -->
-  <button type="button" class="back-to-chart-btn" id="back-to-chart-btn" title="Back to Top Chart">↑ TOP OF CHART</button>
-
   </main>
+
+  <!-- BACK TO TOP FAB -->
+  <button type="button" class="back-to-chart-btn" id="back-to-chart-btn" title="Scroll to Top">↑ TOP</button>
 
   <!-- STATUS BAR -->
   <footer id="statusbar">
-    <span class="corp-tag" title="Stratum · by Askrovane Pvt Ltd">STRATUM · ASKROVANE PVT LTD</span>
+    <span class="corp-tag">STRATUM · ASKROVANE PVT LTD</span>
     <span class="sep">|</span>
     <span id="sb-cache">Cache: —</span>
     <span class="sep">|</span>
@@ -616,4 +739,3 @@
 <script type="module" src="./js/app.js"></script>
 </body>
 </html>
-

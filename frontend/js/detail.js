@@ -28,80 +28,155 @@ function fmtBucketTs(sec, resolution) {
   });
 }
 
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export class DetailPane {
   constructor(onClose) {
     this.el = document.getElementById('detail-pane');
     this.tsEl = document.getElementById('detail-ts');
     this.tickerEl = document.getElementById('detail-ticker');
     this.subEl = document.getElementById('detail-sub');
+    this.topBadgesEl = document.getElementById('detail-top-badges');
+    this.heroNumEl = document.getElementById('detail-notional-hero');
     this.verdictEl = document.getElementById('detail-verdict');
-    this.confEl = document.getElementById('detail-conf-badge');
     this.buyPctEl = document.getElementById('detail-buy-pct');
     this.sellPctEl = document.getElementById('detail-sell-pct');
     this.unkPctEl = document.getElementById('detail-unk-pct');
     this.buyBarEl = document.getElementById('detail-buy-bar');
-    this.sellBarEl = document.getElementById('detail-sell-bar');
-    this.unkBarEl = document.getElementById('detail-unk-bar');
+    this.balanceMarkerEl = document.getElementById('detail-balance-marker');
+    this.summaryLineEl = document.getElementById('detail-summary-line');
+    this.bvcBadgeEl = document.getElementById('detail-bvc-badge');
     this.bvcLineEl = document.getElementById('detail-bvc-line');
+    this.programsBadgeEl = document.getElementById('detail-programs-badge');
+    this.programsDescEl = document.getElementById('detail-programs-desc');
+
     this.oexVolEl = document.getElementById('detail-oex-vol');
     this.oexPctEl = document.getElementById('detail-oex-pct');
     this.printsEl = document.getElementById('detail-prints-count');
     this.notionalEl = document.getElementById('detail-notional');
     this.baselineZEl = document.getElementById('detail-baseline-z');
     this.programsEl = document.getElementById('detail-programs');
+    this.quotesEnrichedEl = document.getElementById('detail-quotes-enriched');
     this.tradesEl = document.getElementById('trade-list-wrap');
     this.limitsBanner = document.getElementById('limits-banner');
     this.limitsChevron = document.getElementById('limits-chevron');
 
-    document.getElementById('detail-close-btn').addEventListener('click', () => {
-      this.close();
-      if (onClose) onClose();
-    });
+    const closeBtn = document.getElementById('detail-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        this.collapse();
+        if (onClose) onClose();
+      });
+    }
 
-    document.getElementById('limits-banner-toggle').addEventListener('click', () => {
-      const collapsed = this.limitsBanner.classList.toggle('collapsed');
-      this.limitsChevron.textContent = collapsed ? 'show' : 'hide';
-    });
+    const limitsToggle = document.getElementById('limits-banner-toggle');
+    if (limitsToggle) {
+      limitsToggle.addEventListener('click', () => {
+        const collapsed = this.limitsBanner.classList.toggle('collapsed');
+        this.limitsChevron.textContent = collapsed ? 'show' : 'hide';
+      });
+    }
+  }
+
+  isCollapsed() {
+    return this.el.classList.contains('collapsed');
+  }
+
+  expand() {
+    this.el.classList.remove('collapsed');
+  }
+
+  collapse() {
+    this.el.classList.add('collapsed');
+  }
+
+  toggle() {
+    this.el.classList.toggle('collapsed');
   }
 
   openLoading(bucket, symbol, resolution) {
-    this.el.classList.add('open');
+    this.expand();
     this.tsEl.textContent = `${fmtBucketTs(bucket.time, resolution)} · ${resolution.toUpperCase()} BUCKET`;
     this.tickerEl.textContent = symbol;
-    this.subEl.textContent = `Close $${bucket.close.toFixed(2)} · OEX ${bucket.oex_pct.toFixed(1)}%`;
+    this.subEl.textContent = `$${bucket.close.toFixed(2)} · OEX ${bucket.oex_pct.toFixed(1)}%`;
+    this.heroNumEl.textContent = fmtMoney(bucket.notional);
     this.tradesEl.innerHTML = '<div class="detail-empty">Enriching NBBO quotes and classifying prints…</div>';
   }
 
   render(detail, candle) {
-    this.el.classList.add('open');
+    this.expand();
     this.tsEl.textContent = `${fmtBucketTs(detail.bucket_time, detail.resolution)} · ${detail.resolution.toUpperCase()} BUCKET${detail.auction_window ? ' · AUCTION' : ''}`;
     this.tickerEl.textContent = detail.symbol;
     this.subEl.textContent = candle
-      ? `Close $${candle.close.toFixed(2)} · Vol ${fmtVol(candle.volume)}`
-      : `Total Vol ${fmtVol(detail.total_volume)}`;
+      ? `$${candle.close.toFixed(2)} · Vol ${fmtVol(candle.volume)}`
+      : `Vol ${fmtVol(detail.total_volume)}`;
 
     const side = detail.side || 'UNKNOWN';
-    this.verdictEl.textContent = side;
+    const sideLabel = side === 'BUY' ? 'Buy side' : side === 'SELL' ? 'Sell side' : side === 'MIXED' ? 'Mixed flow' : 'Midpoint';
+    this.verdictEl.textContent = sideLabel;
     this.verdictEl.className = 'side-verdict ' + (
       side === 'BUY' ? 'buy' : side === 'SELL' ? 'sell' : side === 'MIXED' ? 'mix' : 'unk'
     );
 
     const conf = detail.confidence || 'LOW';
-    this.confEl.textContent = `${conf} CONFIDENCE`;
-    this.confEl.className = `conf-badge ${conf.toLowerCase()}`;
+    const sideTagCls = side === 'BUY' ? 'bullish' : side === 'SELL' ? 'bearish' : side === 'MIXED' ? 'amber' : 'slate';
+    const confTagCls = conf === 'HIGH' ? 'bullish' : conf === 'MEDIUM' ? 'amber' : 'slate';
+    if (this.topBadgesEl) {
+      const isoCount = (detail.trades || []).filter((t) => t.iso).length;
+      const isoBadge = isoCount > 0 ? `<span class="uw-tag purple">ISO ×${isoCount}</span>` : '';
+      this.topBadgesEl.innerHTML = `${isoBadge}<span class="uw-tag ${sideTagCls}">${escapeHtml(side)}</span><span class="uw-tag ${confTagCls}">${escapeHtml(conf)} CONF</span>`;
+    }
 
-    this.buyPctEl.textContent = `${detail.buy_pct.toFixed(1)}%`;
-    this.sellPctEl.textContent = `${detail.sell_pct.toFixed(1)}%`;
-    this.unkPctEl.textContent = `${detail.unk_pct.toFixed(1)}%`;
-    this.buyBarEl.style.width = `${Math.min(100, detail.buy_pct)}%`;
-    this.sellBarEl.style.width = `${Math.min(100, detail.sell_pct)}%`;
-    this.unkBarEl.style.width = `${Math.min(100, detail.unk_pct)}%`;
+    this.heroNumEl.textContent = detail.total_notional > 0
+      ? fmtMoney(detail.total_notional)
+      : (candle ? `$${candle.close.toFixed(2)}` : '—');
 
-    const bvcStr = detail.bvc_buy_fraction != null
-      ? `${Math.round(detail.bvc_buy_fraction * 100)}% buy (${detail.bvc_agrees === true ? 'agrees' : detail.bvc_agrees === false ? 'diverges' : 'n/a'})`
-      : 'n/a';
+    const buyPct = Number(detail.buy_pct || 0);
+    const sellPct = Number(detail.sell_pct || 0);
+    const unkPct = Number(detail.unk_pct || 0);
+
+    this.buyPctEl.textContent = `Buy ${buyPct.toFixed(0)}%`;
+    this.sellPctEl.textContent = `Sell ${sellPct.toFixed(0)}%`;
+    this.unkPctEl.textContent = `${unkPct.toFixed(1)}%`;
+
+    const knownTotal = buyPct + sellPct;
+    const balancePos = knownTotal > 0 ? (buyPct / knownTotal) * 100 : 50;
+    this.buyBarEl.style.width = `${Math.min(100, buyPct)}%`;
+    if (this.balanceMarkerEl) {
+      this.balanceMarkerEl.style.left = `${Math.max(4, Math.min(96, balancePos)).toFixed(1)}%`;
+    }
+
+    this.summaryLineEl.textContent = `${detail.large_prints} institutional prints across FINRA Facility D · ${unkPct.toFixed(0)}% midpoint/cross`;
+
+    const bvcPct = detail.bvc_buy_fraction != null ? `${Math.round(detail.bvc_buy_fraction * 100)}% buy` : 'n/a';
+    const bvcStatus = detail.bvc_agrees === true ? 'Agrees' : detail.bvc_agrees === false ? 'Diverges' : 'Neutral';
+    const bvcCls = detail.bvc_agrees === true ? 'bullish' : detail.bvc_agrees === false ? 'amber' : 'slate';
+    if (this.bvcBadgeEl) {
+      this.bvcBadgeEl.className = `uw-tag ${bvcCls}`;
+      this.bvcBadgeEl.textContent = bvcStatus;
+    }
     const effStale = detail.effective_stale_ms ? Math.round(detail.effective_stale_ms) : 500;
-    this.bvcLineEl.innerHTML = `BVC: <strong>${bvcStr}</strong> · Stale &gt;${effStale}ms: <strong>${detail.stale_count}</strong> · Late: <strong>${detail.late_count ?? 0}</strong> · Retail: <strong>${detail.retail_count ?? 0}</strong>`;
+    this.bvcLineEl.innerHTML = `BVC implies <strong>${bvcPct}</strong> · Stale &gt;${effStale}ms: <strong>${detail.stale_count}</strong> · Late: <strong>${detail.late_count ?? 0}</strong> · Retail: <strong>${detail.retail_count ?? 0}</strong>`;
+
+    const progs = detail.programs || [];
+    if (this.programsBadgeEl) {
+      this.programsBadgeEl.textContent = progs.length ? `${progs.length} program${progs.length > 1 ? 's' : ''}` : 'Single prints';
+      this.programsBadgeEl.className = `uw-tag ${progs.length ? 'purple' : 'slate'}`;
+    }
+    if (this.programsDescEl) {
+      if (progs.length) {
+        const topP = progs[0];
+        this.programsDescEl.textContent = `Cluster P${topP.cluster_id} (${topP.side}): ${topP.print_count} prints, ${fmtVol(topP.total_shares)} sh (${fmtMoney(topP.total_notional)}) within 90s window.`;
+      } else {
+        this.programsDescEl.textContent = 'Printed independently, not grouped into a 90-second sweep cluster.';
+      }
+    }
 
     this.oexVolEl.textContent = `${fmtVol(detail.oex_volume)} sh`;
     this.oexPctEl.textContent = `${detail.oex_pct.toFixed(1)}%`;
@@ -111,9 +186,12 @@ export class DetailPane {
     const baseStr = detail.baseline_oex_pct != null ? `${detail.baseline_oex_pct.toFixed(1)}%` : '—';
     const zStr = detail.z_score != null ? `${detail.z_score.toFixed(2)}σ` : '—';
     this.baselineZEl.textContent = `${baseStr} / ${zStr}`;
-    this.programsEl.textContent = detail.programs.length
-      ? `${detail.programs.length} (${detail.programs.reduce((a, p) => a + p.print_count, 0)} prints)`
+    this.programsEl.textContent = progs.length
+      ? `${progs.length} (${progs.reduce((a, p) => a + p.print_count, 0)})`
       : '0';
+    if (this.quotesEnrichedEl) {
+      this.quotesEnrichedEl.textContent = detail.quotes_enriched ? `${detail.quotes_enriched.toLocaleString()}` : '0';
+    }
 
     if (!detail.trades || detail.trades.length === 0) {
       this.tradesEl.innerHTML = '<div class="detail-empty">No qualifying institutional FINRA (D) prints in this bucket. Adjust Min Block thresholds in ⚙ if inspecting smaller prints.</div>';
@@ -138,7 +216,7 @@ export class DetailPane {
         ? `NBBO ${t.bid.toFixed(2)}×${t.ask.toFixed(2)} (${t.quote_age_ms ?? '?'}ms) · ${t.reason}`
         : t.reason;
 
-      return `<div class="trade-row" title="${quoteHint}">
+      return `<div class="trade-row" title="${escapeHtml(quoteHint)}">
         <span class="hi">${timeStr}</span>
         <span>$${t.price.toFixed(2)}</span>
         <span>${Math.round(t.size).toLocaleString()}</span>
@@ -150,7 +228,6 @@ export class DetailPane {
   }
 
   close() {
-    this.el.classList.remove('open');
+    this.collapse();
   }
 }
-

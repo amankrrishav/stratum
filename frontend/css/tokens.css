@@ -1,79 +1,90 @@
-/* ==============================
-   STRATUM — Design Tokens
-   Inspired by Unusual Whales dark theme
-   ============================== */
+/* ==========================================================
+   STRATUM — Design Tokens (Unusual Whales Dark Terminal)
+   ========================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
 :root {
   /* ── Core Backgrounds ── */
-  --bg:          #0b1120;
-  --bg-elevated: #0f172a;
-  --s1:          #131c31;
-  --s2:          #1a2540;
-  --s3:          #1e293b;
-  --card:        #131c31;
-  --card-hover:  #182238;
+  --bg:           #070b13;
+  --bg-elevated:  #0b111e;
+  --frame:        #0c1322;
+  --s1:           #111a2e;
+  --s2:           #16223b;
+  --s3:           #1d2c4a;
+  --card:         #0f1729;
+  --card-hover:   #152036;
+  --row-active:   rgba(56, 189, 248, 0.10);
 
   /* ── Borders ── */
-  --border:      rgba(56, 78, 119, 0.35);
-  --border-lite: rgba(56, 78, 119, 0.18);
+  --border:       rgba(71, 98, 145, 0.34);
+  --border-lite:  rgba(71, 98, 145, 0.18);
+  --border-glow:  rgba(56, 189, 248, 0.40);
 
   /* ── Typography ── */
-  --tp:          #e2e8f0;
-  --ts:          #94a3b8;
-  --tt:          #64748b;
-  --th:          #475569;
-  --tw:          #f8fafc;
+  --tp:           #e2e8f0;
+  --ts:           #94a3b8;
+  --tt:           #64748b;
+  --th:           #475569;
+  --tw:           #f8fafc;
 
   /* ── Brand / Accent ── */
-  --accent:      #38bdf8;
-  --accent-a:    rgba(56, 189, 248, 0.08);
-  --accent-b:    rgba(56, 189, 248, 0.25);
-  --purple:      #c084fc;
-  --purple-a:    rgba(192, 132, 252, 0.08);
-  --purple-b:    rgba(192, 132, 252, 0.35);
+  --accent:       #38bdf8;
+  --accent-a:     rgba(56, 189, 248, 0.10);
+  --accent-b:     rgba(56, 189, 248, 0.32);
+  --indigo:       #6366f1;
+  --indigo-soft:  rgba(99, 102, 241, 0.24);
+  --purple:       #a78bfa;
+  --purple-a:     rgba(167, 139, 250, 0.12);
+  --purple-b:     rgba(167, 139, 250, 0.42);
+  --flow-blue:    #60a5fa;
 
   /* ── Semantic Colors ── */
-  --green:       #22c55e;
-  --green-soft:  rgba(34, 197, 94, 0.15);
-  --red:         #ef4444;
-  --red-soft:    rgba(239, 68, 68, 0.15);
-  --orange:      #f97316;
-  --orange-soft: rgba(249, 115, 22, 0.12);
-  --yellow:      #eab308;
-  --yellow-soft: rgba(234, 179, 8, 0.12);
-  --blue:        #3b82f6;
-  --cyan:        #06b6d4;
-  --grey:        #6b7280;
+  --green:        #22c55e;
+  --green-bright: #4ade80;
+  --green-soft:   rgba(34, 197, 94, 0.15);
+  --red:          #ef4444;
+  --red-bright:   #f87171;
+  --red-soft:     rgba(239, 68, 68, 0.15);
+  --orange:       #f59e0b;
+  --orange-soft:  rgba(245, 158, 11, 0.14);
+  --yellow:       #eab308;
+  --yellow-soft:  rgba(234, 179, 8, 0.14);
+  --cyan:         #22d3ee;
+  --grey:         #64748b;
 
   /* ── Fonts ── */
-  --font:        "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono:   "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font:         "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono:    "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* ── Radii ── */
-  --radius:      6px;
-  --radius-sm:   4px;
-  --radius-lg:   10px;
-  --radius-xl:   16px;
+  --radius-xs:    4px;
+  --radius-sm:    6px;
+  --radius:       8px;
+  --radius-lg:    12px;
+  --radius-xl:    14px;
+  --radius-pill:  9999px;
 
   /* ── Shadows ── */
-  --shadow-sm:   0 1px 2px rgba(0,0,0,0.3);
-  --shadow:      0 2px 8px rgba(0,0,0,0.4);
-  --shadow-lg:   0 4px 24px rgba(0,0,0,0.5);
-  --shadow-glow: 0 0 20px rgba(56, 189, 248, 0.08);
+  --shadow-sm:    0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow:       0 6px 20px rgba(0, 0, 0, 0.45);
+  --shadow-frame: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 90px rgba(56, 189, 248, 0.06);
 
   /* ── Transitions ── */
-  --ease:        cubic-bezier(0.4, 0, 0.2, 1);
-  --duration:    150ms;
+  --ease:         cubic-bezier(0.4, 0, 0.2, 1);
+  --duration:     150ms;
 }
 
 html, body {
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% -5%, rgba(56, 189, 248, 0.11), transparent 70%),
+    radial-gradient(ellipse 55% 35% at 85% 15%, rgba(99, 102, 241, 0.07), transparent 65%);
+  background-attachment: fixed;
   color: var(--tp);
   font-family: var(--font);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
