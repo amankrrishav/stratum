@@ -6,15 +6,15 @@ import {
   searchTickers,
   triggerBackfill,
 } from './api.js';
-import { DualChartManager } from './chart.js';
-import { DarkPoolProfileView } from './darkpool_view.js';
-import { DetailPane } from './detail.js';
-import { FlowTableManager } from './flow.js';
-import { MacroStrip } from './macro.js';
-import { MultiChartsView } from './multicharts.js';
-import { SettingsPanel } from './settings.js';
-import { StatusBar } from './statusbar.js';
-import { TickerIntelligenceHub } from './ticker_hub.js';
+import { DualChartManager } from './chart.js?v=4';
+import { DarkPoolProfileView } from './darkpool_view.js?v=4';
+import { DetailPane } from './detail.js?v=4';
+import { FlowTableManager } from './flow.js?v=4';
+import { MacroStrip } from './macro.js?v=4';
+import { MultiChartsView } from './multicharts.js?v=4';
+import { SettingsPanel } from './settings.js?v=4';
+import { StatusBar } from './statusbar.js?v=4';
+import { TickerIntelligenceHub } from './ticker_hub.js?v=4';
 
 const DEFAULT_TICKERS = ['NBIS', 'AAOI', 'AEHR', 'CRDO', 'APLD', 'COHR', 'VST', 'AVGO', 'NVDA'];
 
@@ -162,20 +162,14 @@ function syncSpotHeaders(intel) {
     chgCls = chg > 0 ? 'up' : chg < 0 ? 'dn' : 'flat';
   }
 
-  const pairs = [
-    ['ws-spot-sym', 'ws-spot-px', 'ws-spot-chg'],
-    ['chart-pill-sym', 'chart-pill-px', 'chart-pill-chg'],
-  ];
-  for (const [sId, pId, cId] of pairs) {
-    const sEl = document.getElementById(sId);
-    const pEl = document.getElementById(pId);
-    const cEl = document.getElementById(cId);
-    if (sEl) sEl.textContent = sym;
-    if (pEl) pEl.textContent = pxTxt;
-    if (cEl) {
-      cEl.textContent = chgTxt;
-      cEl.className = `${sId.startsWith('ws-') ? 'ws-spot-chg' : 'chg'} ${chgCls}`;
-    }
+  const sEl = document.getElementById('chart-pill-sym');
+  const pEl = document.getElementById('chart-pill-px');
+  const cEl = document.getElementById('chart-pill-chg');
+  if (sEl) sEl.textContent = sym;
+  if (pEl) pEl.textContent = pxTxt;
+  if (cEl) {
+    cEl.textContent = chgTxt;
+    cEl.className = `chg ${chgCls}`;
   }
 }
 
@@ -188,22 +182,6 @@ function syncDarkPoolSurfaces() {
   });
 
   charts.setDarkPoolLevels(levels);
-
-  const dpBadge = document.getElementById('dp-overlay-badge');
-  if (dpBadge) {
-    dpBadge.textContent = levels && levels.length
-      ? `POC $${Number(levels[0].price).toFixed(2)} · ${fmtCompactVol(levels[0].oex_volume)} sh`
-      : 'DP Levels Overlay · FINRA D';
-  }
-
-  const oexSummary = document.getElementById('ws-oex-summary');
-  if (oexSummary) {
-    const flaggedCount = state.candles.filter((c) => c.flagged).length;
-    const oexPct = footprint.oex_pct_session;
-    oexSummary.textContent = oexPct != null
-      ? `OEX ${oexPct.toFixed(1)}% · ${flaggedCount} FLAGGED`
-      : `${flaggedCount} FLAGGED`;
-  }
 }
 
 function renderWatchlist() {

@@ -1,5 +1,5 @@
 /* ==========================================================
-   STRATUM — Multi-Charts Matrix View (Screenshot 5)
+   STRATUM — Multi-Charts Matrix View (Screenshot 5 2-over-3)
    ========================================================== */
 
 import { fetchCandles } from './api.js';
@@ -30,13 +30,12 @@ export class MultiChartsView {
     for (const s of pool) {
       const sym = String(s || '').toUpperCase().trim();
       if (sym && !unique.includes(sym)) unique.push(sym);
-      if (unique.length >= 4) break;
+      if (unique.length >= 5) break;
     }
 
     const key = `${unique.join(',')}:${resolution}`;
-    if (this.tfBadgeEl) this.tfBadgeEl.textContent = `TIMEFRAME · ${resolution.toUpperCase()}`;
+    if (this.tfBadgeEl) this.tfBadgeEl.textContent = `${resolution.toUpperCase()}`;
     if (this.loadedKey === key && this.cards.length) {
-      // Just resize existing charts if tab reopened
       this.cards.forEach((c) => c.resize && c.resize());
       return;
     }
@@ -45,12 +44,12 @@ export class MultiChartsView {
     this.destroyCharts();
     this.gridEl.innerHTML = '';
 
-    await Promise.all(unique.map((sym) => this._createCard(sym, resolution, settings)));
+    await Promise.all(unique.map((sym, idx) => this._createCard(sym, idx < 2, resolution, settings)));
   }
 
-  async _createCard(symbol, resolution, settings) {
+  async _createCard(symbol, isWide, resolution, settings) {
     const card = document.createElement('div');
-    card.className = 'mc-card';
+    card.className = isWide ? 'mc-card wide' : 'mc-card';
 
     const top = document.createElement('div');
     top.className = 'mc-card-top';
@@ -74,29 +73,29 @@ export class MultiChartsView {
 
     const chart = window.LightweightCharts.createChart(canvasWrap, {
       layout: {
-        background: { color: '#070b13' },
-        textColor: '#94a3b8',
+        background: { color: '#090d13' },
+        textColor: '#7f8ea3',
         fontFamily: '"JetBrains Mono", monospace',
         fontSize: 10,
       },
       grid: {
-        vertLines: { color: 'rgba(71, 98, 145, 0.12)' },
-        horzLines: { color: 'rgba(71, 98, 145, 0.12)' },
+        vertLines: { color: 'rgba(255, 255, 255, 0.035)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.035)' },
       },
-      rightPriceScale: { borderColor: 'rgba(71, 98, 145, 0.28)', minimumWidth: 62 },
+      rightPriceScale: { borderColor: 'rgba(255, 255, 255, 0.08)', minimumWidth: 60 },
       timeScale: {
-        borderColor: 'rgba(71, 98, 145, 0.28)',
+        borderColor: 'rgba(255, 255, 255, 0.08)',
         timeVisible: resolution === '1m' || resolution === '1h',
         secondsVisible: false,
       },
     });
 
     const series = chart.addCandlestickSeries({
-      upColor: '#22c55e',
-      downColor: '#ef4444',
+      upColor: '#2ea063',
+      downColor: '#d14b52',
       borderVisible: false,
-      wickUpColor: '#22c55e',
-      wickDownColor: '#ef4444',
+      wickUpColor: '#2ea063',
+      wickDownColor: '#d14b52',
     });
 
     const resize = () => {

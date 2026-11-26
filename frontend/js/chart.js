@@ -1,19 +1,13 @@
-const PURPLE = '#a78bfa';
-const PURPLE_FILL = 'rgba(167, 139, 250, 0.10)';
-const PURPLE_FILL_SELECTED = 'rgba(56, 189, 248, 0.18)';
-const PURPLE_BORDER = 'rgba(167, 139, 250, 0.45)';
-const PURPLE_BORDER_SELECTED = '#38bdf8';
+/* ==========================================================
+   STRATUM — DualChartManager (Clean Unusual Whales Style)
+   Zero full-height purple curtains; subtle session shading,
+   crisp candle markers for flagged blocks, & POC price line.
+   ========================================================== */
 
-function fmtCompact(v) {
-  if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-  if (v >= 1e3) return `${Math.round(v / 1e3)}K`;
-  return String(Math.round(v));
-}
-
-class DarkPoolOverlayRenderer {
-  constructor(items, casings = []) {
-    this._items = items;
+class SessionCasingRenderer {
+  constructor(casings = [], selectedX = null) {
     this._casings = casings;
+    this._selectedX = selectedX;
   }
 
   draw(target) {
@@ -22,10 +16,10 @@ class DarkPoolOverlayRenderer {
         const left = Math.round(c.startX);
         const w = Math.max(2, Math.round(c.endX - c.startX));
 
-        context.fillStyle = 'rgba(15, 23, 42, 0.46)';
+        context.fillStyle = 'rgba(17, 23, 34, 0.42)';
         context.fillRect(left, 0, w, mediaSize.height);
 
-        context.strokeStyle = 'rgba(99, 102, 241, 0.22)';
+        context.strokeStyle = 'rgba(255, 255, 255, 0.05)';
         context.lineWidth = 1;
         context.beginPath();
         context.moveTo(left + 0.5, 0);
@@ -34,84 +28,67 @@ class DarkPoolOverlayRenderer {
         context.lineTo(left + w - 0.5, mediaSize.height);
         context.stroke();
 
-        if (c.label && w >= 32) {
-          context.font = '600 9px "Inter", sans-serif';
+        if (c.label && w >= 42) {
+          context.font = '500 9px "Inter", sans-serif';
           context.textAlign = 'left';
-          context.fillStyle = 'rgba(148, 163, 184, 0.55)';
-          context.fillText(c.label, left + 4, 12);
+          context.fillStyle = 'rgba(132, 146, 166, 0.48)';
+          context.fillText(c.label, left + 5, 12);
         }
       }
 
-      for (const item of this._items) {
-        const halfW = item.width / 2;
-        const left = Math.round(item.x - halfW);
-        const w = Math.max(4, Math.round(item.width));
-
-        context.fillStyle = item.selected ? PURPLE_FILL_SELECTED : PURPLE_FILL;
-        context.fillRect(left, 0, w, mediaSize.height);
-
-        context.strokeStyle = item.selected ? PURPLE_BORDER_SELECTED : PURPLE_BORDER;
-        context.lineWidth = item.selected ? 1.5 : 1;
+      // Clean subtle vertical guide only on the currently selected candle
+      if (this._selectedX != null) {
+        const x = Math.round(this._selectedX) + 0.5;
+        context.strokeStyle = 'rgba(91, 141, 239, 0.55)';
+        context.lineWidth = 1;
+        context.setLineDash([3, 3]);
         context.beginPath();
-        context.moveTo(left + 0.5, 0);
-        context.lineTo(left + 0.5, mediaSize.height);
-        context.moveTo(left + w - 0.5, 0);
-        context.lineTo(left + w - 0.5, mediaSize.height);
+        context.moveTo(x, 0);
+        context.lineTo(x, mediaSize.height);
         context.stroke();
-
-        if (item.label) {
-          context.font = '600 9px "JetBrains Mono", monospace';
-          context.textAlign = 'center';
-          context.fillStyle = item.labelColor;
-          context.fillText(item.label, item.x, 12);
-        }
+        context.setLineDash([]);
       }
     });
   }
 }
 
-class DarkPoolOverlayPaneView {
+class SessionCasingPaneView {
   constructor() {
-    this._items = [];
     this._casings = [];
+    this._selectedX = null;
   }
   zOrder() { return 'bottom'; }
-  update(items, casings = []) {
-    this._items = items;
+  update(casings = [], selectedX = null) {
     this._casings = casings;
+    this._selectedX = selectedX;
   }
   renderer() {
-    return new DarkPoolOverlayRenderer(this._items, this._casings);
+    return new SessionCasingRenderer(this._casings, this._selectedX);
   }
 }
 
-class DarkPoolOverlayPrimitive {
+class SessionCasingPrimitive {
   constructor() {
     this._chart = null;
-    this._series = null;
     this._requestUpdate = null;
-    this._paneView = new DarkPoolOverlayPaneView();
-    this._zones = [];
+    this._paneView = new SessionCasingPaneView();
     this._candles = [];
     this._selectedTime = null;
   }
 
-  attached({ chart, series, requestUpdate }) {
+  attached({ chart, requestUpdate }) {
     this._chart = chart;
-    this._series = series;
     this._requestUpdate = requestUpdate;
   }
 
   detached() {
     this._chart = null;
-    this._series = null;
     this._requestUpdate = null;
   }
 
-  setZones(zones, selectedTime = null, candles = null) {
-    this._zones = zones || [];
-    this._selectedTime = selectedTime;
+  setState(candles, selectedTime = null) {
     if (candles) this._candles = candles;
+    this._selectedTime = selectedTime;
     if (this._requestUpdate) this._requestUpdate();
   }
 
@@ -124,8 +101,7 @@ class DarkPoolOverlayPrimitive {
     if (!this._chart) return;
     const ts = this._chart.timeScale();
     const barSpacing = ts.options().barSpacing || 8;
-    const width = Math.max(4, barSpacing * 0.86);
-    const halfW = width / 2;
+    const halfW = Math.max(4, barSpacing * 0.86) / 2;
 
     const casingItems = [];
     if (this._candles && this._candles.length) {
@@ -159,141 +135,13 @@ class DarkPoolOverlayPrimitive {
         casingItems.push({
           startX: Math.min(startX, endX),
           endX: Math.max(startX, endX),
-          session: seg.sess,
-          label: seg.sess === 'PRE' ? 'PRE-MKT' : 'POST-MKT',
+          label: seg.sess === 'PRE' ? 'PRE' : 'POST',
         });
       }
     }
 
-    const items = [];
-    for (const z of this._zones) {
-      const x = ts.timeToCoordinate(z.time);
-      if (x === null || Number.isNaN(x)) continue;
-
-      let label = '';
-      let labelColor = PURPLE;
-      if (z.side === 'BUY') {
-        label = z.buy_pct > 0 ? `B ${Math.round(z.buy_pct)}%` : 'BUY';
-        labelColor = '#4ade80';
-      } else if (z.side === 'SELL') {
-        label = z.sell_pct > 0 ? `S ${Math.round(z.sell_pct)}%` : 'SELL';
-        labelColor = '#f87171';
-      } else if (z.side === 'MIXED') {
-        label = 'MIX';
-        labelColor = '#fbbf24';
-      } else if (z.flagged) {
-        label = 'DP';
-      }
-
-      items.push({
-        x,
-        width,
-        label,
-        labelColor,
-        selected: z.time === this._selectedTime,
-      });
-    }
-    this._paneView.update(items, casingItems);
-  }
-
-  paneViews() {
-    return [this._paneView];
-  }
-}
-
-/* ── Screenshot 5 Right-Edge Dark Pool Horizontal Price Profile Overlay ── */
-class DarkPoolPriceProfileRenderer {
-  constructor(bars) {
-    this._bars = bars;
-  }
-
-  draw(target) {
-    if (!this._bars.length) return;
-    target.useMediaCoordinateSpace(({ context, mediaSize }) => {
-      const maxBarW = Math.min(130, mediaSize.width * 0.20);
-      const rightEdge = mediaSize.width - 2;
-
-      for (const b of this._bars) {
-        if (b.y < 14 || b.y > mediaSize.height - 14) continue;
-        const barW = Math.max(10, Math.round(b.ratio * maxBarW));
-        const x = rightEdge - barW;
-        const h = b.isPoc ? 9 : 7;
-        const y = Math.round(b.y - h / 2);
-
-        context.fillStyle = b.isPoc
-          ? 'rgba(167, 139, 250, 0.72)'
-          : 'rgba(99, 102, 241, 0.42)';
-        context.fillRect(x, y, barW, h);
-
-        if (b.isPoc) {
-          context.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-          context.lineWidth = 1;
-          context.beginPath();
-          context.moveTo(Math.max(0, x - 36), Math.round(b.y) + 0.5);
-          context.lineTo(rightEdge, Math.round(b.y) + 0.5);
-          context.stroke();
-        }
-
-        context.font = '600 9px "JetBrains Mono", monospace';
-        context.textAlign = 'right';
-        context.fillStyle = b.isPoc ? '#f8fafc' : 'rgba(203, 213, 225, 0.80)';
-        context.fillText(b.label, x - 5, Math.round(b.y + 3));
-      }
-    });
-  }
-}
-
-class DarkPoolPriceProfilePaneView {
-  constructor() {
-    this._bars = [];
-  }
-  zOrder() { return 'top'; }
-  update(bars) { this._bars = bars; }
-  renderer() { return new DarkPoolPriceProfileRenderer(this._bars); }
-}
-
-class DarkPoolPriceProfilePrimitive {
-  constructor() {
-    this._series = null;
-    this._requestUpdate = null;
-    this._levels = [];
-    this._paneView = new DarkPoolPriceProfilePaneView();
-  }
-
-  attached({ series, requestUpdate }) {
-    this._series = series;
-    this._requestUpdate = requestUpdate;
-  }
-
-  detached() {
-    this._series = null;
-    this._requestUpdate = null;
-  }
-
-  setLevels(levels) {
-    this._levels = Array.isArray(levels) ? levels : [];
-    if (this._requestUpdate) this._requestUpdate();
-  }
-
-  updateAllViews() {
-    if (!this._series || !this._levels.length) {
-      this._paneView.update([]);
-      return;
-    }
-    const maxVol = Math.max(...this._levels.map((l) => Number(l.oex_volume) || 0), 1);
-    const bars = [];
-    this._levels.forEach((lvl, idx) => {
-      const y = this._series.priceToCoordinate(Number(lvl.price));
-      if (y === null || Number.isNaN(y)) return;
-      const vol = Number(lvl.oex_volume) || 0;
-      bars.push({
-        y,
-        ratio: vol / maxVol,
-        isPoc: idx === 0,
-        label: fmtCompact(vol),
-      });
-    });
-    this._paneView.update(bars);
+    const selX = this._selectedTime != null ? ts.timeToCoordinate(this._selectedTime) : null;
+    this._paneView.update(casingItems, selX);
   }
 
   paneViews() {
@@ -310,31 +158,32 @@ export class DualChartManager {
     this.bucketMap = new Map();
     this.candles = [];
     this.baselineLine = null;
+    this.pocLine = null;
     this._syncingRange = false;
     this._syncingCrosshair = false;
 
     const baseOpts = {
       layout: {
-        background: { color: '#070b13' },
-        textColor: '#94a3b8',
+        background: { color: '#090d13' },
+        textColor: '#7f8ea3',
         fontFamily: '"JetBrains Mono", "Inter", monospace',
         fontSize: 10,
       },
       grid: {
-        vertLines: { color: 'rgba(71, 98, 145, 0.12)' },
-        horzLines: { color: 'rgba(71, 98, 145, 0.12)' },
+        vertLines: { color: 'rgba(255, 255, 255, 0.035)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.035)' },
       },
       crosshair: {
         mode: window.LightweightCharts.CrosshairMode.Normal,
-        vertLine: { color: 'rgba(148,163,184,0.35)', style: 2, labelBackgroundColor: '#16223b' },
-        horzLine: { color: 'rgba(148,163,184,0.28)', style: 2, labelBackgroundColor: '#16223b' },
+        vertLine: { color: 'rgba(148,163,184,0.3)', style: 2, labelBackgroundColor: '#161e2c' },
+        horzLine: { color: 'rgba(148,163,184,0.25)', style: 2, labelBackgroundColor: '#161e2c' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(71, 98, 145, 0.28)',
-        minimumWidth: 68,
+        borderColor: 'rgba(255, 255, 255, 0.08)',
+        minimumWidth: 66,
       },
       timeScale: {
-        borderColor: 'rgba(71, 98, 145, 0.28)',
+        borderColor: 'rgba(255, 255, 255, 0.08)',
         timeVisible: true,
         secondsVisible: false,
       },
@@ -349,40 +198,40 @@ export class DualChartManager {
     this.chartStyle = 'candles';
 
     this.candleSeries = this.candleChart.addCandlestickSeries({
-      upColor: '#22c55e',
-      downColor: '#ef4444',
+      upColor: '#2ea063',
+      downColor: '#d14b52',
       borderVisible: false,
-      wickUpColor: '#22c55e',
-      wickDownColor: '#ef4444',
+      wickUpColor: '#2ea063',
+      wickDownColor: '#d14b52',
     });
     this.candleSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.08, bottom: 0.22 },
+      scaleMargins: { top: 0.08, bottom: 0.20 },
     });
 
     this.baselineSeries = this.candleChart.addBaselineSeries({
       baseValue: { type: 'price', price: 0 },
-      topLineColor: '#22c55e',
-      topFillColor1: 'rgba(34, 197, 94, 0.12)',
-      topFillColor2: 'rgba(34, 197, 94, 0.0)',
-      bottomLineColor: '#ef4444',
-      bottomFillColor1: 'rgba(239, 68, 68, 0.0)',
-      bottomFillColor2: 'rgba(239, 68, 68, 0.12)',
-      lineWidth: 2,
+      topLineColor: '#2ea063',
+      topFillColor1: 'rgba(46, 160, 99, 0.10)',
+      topFillColor2: 'rgba(46, 160, 99, 0.0)',
+      bottomLineColor: '#d14b52',
+      bottomFillColor1: 'rgba(209, 75, 82, 0.0)',
+      bottomFillColor2: 'rgba(209, 75, 82, 0.10)',
+      lineWidth: 1.8,
       lineStyle: 0,
       baseLineVisible: true,
-      baseLineColor: 'rgba(255, 255, 255, 0.22)',
+      baseLineColor: 'rgba(255, 255, 255, 0.18)',
       baseLineWidth: 1,
       baseLineStyle: 2,
       crosshairMarkerVisible: true,
       crosshairMarkerRadius: 4,
-      crosshairMarkerBorderColor: '#ffffff',
+      crosshairMarkerBorderColor: '#f1f5f9',
       crosshairMarkerBorderWidth: 1.5,
-      crosshairMarkerBackgroundColor: '#070b13',
+      crosshairMarkerBackgroundColor: '#090d13',
       priceLineVisible: true,
       lastValueVisible: true,
     });
     this.baselineSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.08, bottom: 0.22 },
+      scaleMargins: { top: 0.08, bottom: 0.20 },
     });
     this.baselineSeries.applyOptions({ visible: false });
 
@@ -393,7 +242,7 @@ export class DualChartManager {
       priceLineVisible: false,
     });
     this.candleChart.priceScale('volume').applyOptions({
-      scaleMargins: { top: 0.82, bottom: 0.0 },
+      scaleMargins: { top: 0.84, bottom: 0.0 },
     });
 
     this.oexSeries = this.oexChart.addHistogramSeries({
@@ -401,18 +250,31 @@ export class DualChartManager {
       base: 0,
     });
 
-    this.overlay = new DarkPoolOverlayPrimitive();
+    this.overlay = new SessionCasingPrimitive();
     this.volumeSeries.attachPrimitive(this.overlay);
-
-    this.priceProfileOverlay = new DarkPoolPriceProfilePrimitive();
-    this.candleSeries.attachPrimitive(this.priceProfileOverlay);
 
     this._wireSync();
     this._wireResize();
   }
 
   setDarkPoolLevels(levels) {
-    this.priceProfileOverlay.setLevels(levels);
+    if (this.pocLine) {
+      this.candleSeries.removePriceLine(this.pocLine);
+      this.pocLine = null;
+    }
+    if (Array.isArray(levels) && levels.length > 0) {
+      const poc = Number(levels[0].price);
+      if (Number.isFinite(poc) && poc > 0) {
+        this.pocLine = this.candleSeries.createPriceLine({
+          price: poc,
+          color: '#e5a93c',
+          lineWidth: 1,
+          lineStyle: 0,
+          axisLabelVisible: true,
+          title: 'DP POC',
+        });
+      }
+    }
   }
 
   setChartStyle(style) {
@@ -534,8 +396,7 @@ export class DualChartManager {
         const isExt = c.session === 'PRE' || c.session === 'POST';
         const isUp = c.close >= c.open;
         if (isExt) {
-          const bodyColor = isUp ? 'rgba(34, 197, 94, 0.42)' : 'rgba(239, 68, 68, 0.42)';
-          const wickColor = isUp ? 'rgba(34, 197, 94, 0.50)' : 'rgba(239, 68, 68, 0.50)';
+          const bodyColor = isUp ? 'rgba(46, 160, 99, 0.42)' : 'rgba(209, 75, 82, 0.42)';
           return {
             time: c.time,
             open: c.open,
@@ -544,10 +405,10 @@ export class DualChartManager {
             close: c.close,
             color: bodyColor,
             borderColor: bodyColor,
-            wickColor,
+            wickColor: bodyColor,
           };
         }
-        const bodyColor = isUp ? '#22c55e' : '#ef4444';
+        const bodyColor = isUp ? '#2ea063' : '#d14b52';
         return {
           time: c.time,
           open: c.open,
@@ -560,6 +421,20 @@ export class DualChartManager {
         };
       })
     );
+
+    // Screenshot 5 META-style compact markers on flagged dark pool candles (replaces purple full-height curtains)
+    const markers = this.candles
+      .filter((c) => c.flagged)
+      .map((c) => {
+        if (c.side === 'BUY') {
+          return { time: c.time, position: 'belowBar', color: '#49c481', shape: 'arrowUp', text: 'DP' };
+        }
+        if (c.side === 'SELL') {
+          return { time: c.time, position: 'aboveBar', color: '#ea6b72', shape: 'arrowDown', text: 'DP' };
+        }
+        return { time: c.time, position: 'aboveBar', color: '#7c83f7', shape: 'circle', text: 'DP' };
+      });
+    this.candleSeries.setMarkers(markers);
 
     if (this.candles.length > 0) {
       let basePrice = this.candles[0].open;
@@ -588,11 +463,11 @@ export class DualChartManager {
         const isUp = c.close >= c.open;
         let col;
         if (c.flagged) {
-          col = isExt ? 'rgba(167, 139, 250, 0.42)' : 'rgba(167, 139, 250, 0.68)';
+          col = 'rgba(92, 94, 230, 0.52)';
         } else if (isUp) {
-          col = isExt ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 197, 94, 0.36)';
+          col = isExt ? 'rgba(46, 160, 99, 0.14)' : 'rgba(46, 160, 99, 0.28)';
         } else {
-          col = isExt ? 'rgba(239, 68, 68, 0.16)' : 'rgba(239, 68, 68, 0.36)';
+          col = isExt ? 'rgba(209, 75, 82, 0.14)' : 'rgba(209, 75, 82, 0.28)';
         }
         return {
           time: c.time,
@@ -607,10 +482,10 @@ export class DualChartManager {
         time: c.time,
         value: c.has_tick_data ? c.oex_pct : 0,
         color: !c.has_tick_data
-          ? 'rgba(17, 26, 46, 0.5)'
+          ? 'rgba(255, 255, 255, 0.04)'
           : c.flagged
-            ? 'rgba(167, 139, 250, 0.80)'
-            : 'rgba(71, 98, 145, 0.36)',
+            ? '#5c5ee6'
+            : 'rgba(132, 146, 166, 0.34)',
       }))
     );
 
@@ -625,7 +500,7 @@ export class DualChartManager {
       meanBaseline = tickPcts.reduce((a, b) => a + b, 0) / tickPcts.length;
       this.baselineLine = this.oexSeries.createPriceLine({
         price: Number(meanBaseline.toFixed(1)),
-        color: '#64748b',
+        color: '#566376',
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -633,8 +508,7 @@ export class DualChartManager {
       });
     }
 
-    const flaggedZones = this.candles.filter((c) => c.flagged);
-    this.overlay.setZones(flaggedZones, selectedTime, this.candles);
+    this.overlay.setState(this.candles, selectedTime);
 
     if (!preserveView || !hadCandles) {
       this.resetView();

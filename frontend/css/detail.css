@@ -1,13 +1,13 @@
 /* ==========================================================
-   STRATUM — Flow Table & Right Inspector (Screenshot 1)
+   STRATUM — Live Flow Table & Flat Matte Inspector (Screenshot 1)
    ========================================================== */
 
-/* ── Flow Table Card ── */
 .flow-section {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  background: var(--frame);
 }
 
 .flow-filter-bar {
@@ -17,14 +17,14 @@
   gap: 12px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--border-lite);
-  background: rgba(17, 26, 46, 0.4);
+  background: var(--frame);
   flex-wrap: wrap;
 }
 
 .flow-filter-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -33,12 +33,16 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
   color: var(--ts);
   background: var(--s1);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-lite);
   border-radius: var(--radius-sm);
+}
+
+.flow-filter-label strong {
+  color: var(--tw);
+  font-weight: 500;
 }
 
 .flow-filter-pills {
@@ -46,7 +50,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  background: var(--bg-elevated);
+  background: #0a0e15;
   border: 1px solid var(--border-lite);
   border-radius: var(--radius-sm);
 }
@@ -65,7 +69,6 @@
 .flow-pill.active {
   color: var(--tw);
   background: var(--s2);
-  font-weight: 600;
 }
 
 .flow-live-badge {
@@ -74,7 +77,6 @@
   gap: 6px;
   padding: 4px 10px;
   font-size: 11px;
-  font-weight: 500;
   color: var(--ts);
   background: var(--s1);
   border: 1px solid var(--border-lite);
@@ -82,21 +84,19 @@
 }
 
 .flow-live-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: var(--green);
+  background: var(--ts);
 }
 
 .flow-table-scroll {
   overflow: auto;
   flex: 1;
-  max-height: 460px;
+  max-height: 400px;
 }
 
-.flow-table-scroll.full-height {
-  max-height: none;
-}
+.flow-table-scroll.full-height { max-height: none; }
 
 .flow-table {
   width: 100%;
@@ -110,8 +110,8 @@
   z-index: 4;
   padding: 9px 12px;
   font-size: 11px;
-  font-weight: 600;
-  color: var(--tt);
+  font-weight: 500;
+  color: var(--ts);
   text-align: left;
   background: var(--frame);
   border-bottom: 1px solid var(--border-lite);
@@ -119,23 +119,19 @@
 }
 
 .flow-table thead th.num,
-.flow-table tbody td.num {
-  text-align: right;
-}
+.flow-table tbody td.num { text-align: right; }
 
 .flow-table tbody tr {
-  border-bottom: 1px solid rgba(71, 98, 145, 0.10);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   cursor: pointer;
   transition: background var(--duration) var(--ease);
 }
 
-.flow-table tbody tr:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
+.flow-table tbody tr:hover { background: rgba(255, 255, 255, 0.025); }
 
 .flow-table tbody tr.selected {
-  background: rgba(56, 189, 248, 0.10);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--row-active);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .flow-table tbody td {
@@ -146,51 +142,47 @@
   white-space: nowrap;
 }
 
-.flow-sym { font-weight: 700; color: var(--tw); }
+.flow-sym { font-weight: 600; color: var(--tw); }
 .flow-time { color: var(--ts); }
-.flow-size-hi { color: var(--flow-blue); font-weight: 700; }
-.flow-oex-flag { color: var(--purple); font-weight: 700; }
+.flow-size-hi { color: var(--flow-blue); font-weight: 600; }
+.flow-oex-flag { color: var(--indigo-hi); font-weight: 600; }
 
-.flow-side-txt {
-  font-weight: 700;
-  font-size: 11px;
-}
-.flow-side-txt.BUY { color: var(--green-bright); }
-.flow-side-txt.SELL { color: var(--red-bright); }
-.flow-side-txt.MIXED { color: var(--orange); }
-.flow-side-txt.UNKNOWN { color: var(--tt); }
+.flow-side-txt { font-weight: 600; font-size: 11px; }
+.flow-side-txt.BUY     { color: var(--green-bright); }
+.flow-side-txt.SELL    { color: var(--red-bright); }
+.flow-side-txt.MIXED   { color: var(--indigo-hi); }
+.flow-side-txt.UNKNOWN { color: var(--ts); }
 
-/* ── UW Style Pill Tags ── */
+/* Restrained UW Tag Pills (Screenshot 1) */
 .uw-tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  padding: 2px 6px;
   font-family: var(--font);
   font-size: 10px;
-  font-weight: 600;
-  border-radius: var(--radius-xs);
+  font-weight: 500;
+  border-radius: 3px;
   margin-right: 4px;
-  letter-spacing: 0.2px;
 }
 
-.uw-tag.bullish  { color: var(--green-bright); background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.25); }
-.uw-tag.bearish  { color: var(--red-bright);   background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.25); }
-.uw-tag.purple   { color: #c4b5fd;             background: rgba(139, 92, 246, 0.18); border: 1px solid rgba(139, 92, 246, 0.30); }
-.uw-tag.blue     { color: #93c5fd;             background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.28); }
-.uw-tag.amber    { color: #fcd34d;             background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.26); }
-.uw-tag.slate    { color: var(--ts);           background: var(--s2); border: 1px solid var(--border-lite); }
+.uw-tag.bullish { color: #67d396; background: rgba(46, 160, 99, 0.14); border: 1px solid rgba(46, 160, 99, 0.25); }
+.uw-tag.bearish { color: #e87a80; background: rgba(209, 75, 82, 0.14); border: 1px solid rgba(209, 75, 82, 0.25); }
+.uw-tag.indigo  { color: #a3a7f5; background: rgba(92, 94, 230, 0.16); border: 1px solid rgba(92, 94, 230, 0.28); }
+.uw-tag.blue    { color: #8cb2f5; background: rgba(91, 141, 239, 0.14); border: 1px solid rgba(91, 141, 239, 0.25); }
+.uw-tag.amber   { color: #e0b25b; background: rgba(212, 166, 56, 0.14); border: 1px solid rgba(212, 166, 56, 0.25); }
+.uw-tag.slate   { color: var(--ts); background: var(--s1); border: 1px solid var(--border-lite); }
 
 /* ==========================================================
-   Right Inspector Panel (Screenshot 1 Right Column)
+   Right Inspector Panel (Exact Screenshot 1 Flat Matte Style)
    ========================================================== */
 #detail-pane {
-  width: 390px;
-  min-width: 390px;
-  background: rgba(11, 17, 30, 0.85);
+  width: 375px;
+  min-width: 375px;
+  background: var(--frame);
   border-left: 1px solid var(--border-lite);
   display: flex;
   flex-direction: column;
-  transition: width 0.25s var(--ease);
+  transition: width 0.2s var(--ease);
 }
 
 #detail-pane.collapsed {
@@ -213,9 +205,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--border-lite);
-  background: rgba(17, 26, 46, 0.45);
 }
 
 .detail-title-row {
@@ -224,42 +215,22 @@
   gap: 8px;
 }
 
-.detail-ticker {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--tw);
-}
-
-.detail-sub {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.detail-ts {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--tt);
-  margin-top: 2px;
-}
+.detail-ticker { font-size: 14px; font-weight: 600; color: var(--tw); }
+.detail-sub    { font-family: var(--font-mono); font-size: 12px; color: var(--green-bright); }
+.detail-ts     { font-family: var(--font-mono); font-size: 11px; color: var(--tt); margin-top: 2px; }
 
 .detail-close {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--tt);
   border-radius: var(--radius-xs);
-  transition: all var(--duration) var(--ease);
 }
 
-.detail-close:hover {
-  color: var(--tw);
-  background: var(--s2);
-}
+.detail-close:hover { color: var(--tw); background: var(--s2); }
 
 .detail-section {
   padding: 14px 16px;
@@ -271,13 +242,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
-.inspector-subtitle {
-  font-size: 11px;
-  color: var(--ts);
-}
+.inspector-subtitle { font-size: 11px; color: var(--ts); }
 
 .inspector-hero-row {
   display: flex;
@@ -289,21 +257,18 @@
 .inspector-hero-num {
   font-family: var(--font-mono);
   font-size: 28px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--tw);
-  letter-spacing: -0.5px;
+  letter-spacing: -0.6px;
 }
 
-.side-verdict {
-  font-size: 13px;
-  font-weight: 700;
-}
+.side-verdict { font-size: 12px; font-weight: 600; }
 .side-verdict.buy  { color: var(--green-bright); }
 .side-verdict.sell { color: var(--red-bright); }
-.side-verdict.mix  { color: var(--orange); }
-.side-verdict.unk  { color: var(--purple); }
+.side-verdict.mix  { color: var(--indigo-hi); }
+.side-verdict.unk  { color: var(--ts); }
 
-/* Screenshot 1 Bid-Ask / Buy-Sell Slider Track */
+/* Exact Screenshot 1 Hairline Track (`Bid $1.75 ————| Ask $1.87`) */
 .inspector-range-bar {
   display: flex;
   align-items: center;
@@ -317,38 +282,30 @@
 .inspector-range-track {
   position: relative;
   flex: 1;
-  height: 3px;
-  background: var(--s3);
-  border-radius: 2px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .inspector-range-fill {
-  height: 100%;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--green), var(--purple));
-  transition: width 0.3s var(--ease);
+  height: 1px;
+  background: rgba(255, 255, 255, 0.55);
 }
 
 .inspector-range-marker {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 3px;
-  height: 11px;
+  width: 2px;
+  height: 10px;
   background: var(--tw);
-  border-radius: 1px;
-  box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
 }
 
 .inspector-summary-line {
   font-size: 11px;
   color: var(--ts);
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  line-height: 1.45;
 }
 
-/* ── Rule Diagnostics Rows (Screenshot 1 "Opening trade?", "Multi-leg?") ── */
 .diag-block {
   padding: 12px 16px;
   border-bottom: 1px solid var(--border-lite);
@@ -362,44 +319,22 @@
   margin-bottom: 4px;
 }
 
-.diag-q {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tw);
-}
+.diag-q { font-size: 12px; font-weight: 500; color: var(--ts); }
+.diag-body { font-size: 12px; color: var(--tp); line-height: 1.45; }
 
-.diag-body {
-  font-size: 11px;
-  color: var(--ts);
-  line-height: 1.5;
-}
-
-/* ── 4x2 Metrics Grid (Screenshot 1 Bottom Right Grid) ── */
+/* Screenshot 1 Borderless 4x2 Metrics Grid */
 .inspector-stats-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 10px 8px;
-  padding: 12px 16px;
+  gap: 12px 8px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--border-lite);
 }
 
-.ins-stat-k {
-  font-size: 10px;
-  color: var(--tt);
-  margin-bottom: 2px;
-}
-
-.ins-stat-v {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tw);
-}
-
+.ins-stat-k { font-size: 11px; color: var(--ts); margin-bottom: 2px; }
+.ins-stat-v { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--tw); }
 .ins-stat-v.blue { color: var(--flow-blue); }
-.ins-stat-v.accent { color: var(--accent); }
 
-/* ── Classified Prints Sub-Table ── */
 .trade-list-header {
   display: grid;
   grid-template-columns: 58px 62px 58px 36px 36px 1fr;
@@ -408,54 +343,52 @@
   font-size: 10px;
   font-weight: 600;
   color: var(--tt);
-  background: rgba(17, 26, 46, 0.45);
   border-bottom: 1px solid var(--border-lite);
 }
 
 #trade-list-wrap {
   flex: 1;
   overflow-y: auto;
-  min-height: 150px;
-  max-height: 290px;
+  min-height: 130px;
+  max-height: 260px;
 }
 
 .trade-row {
   display: grid;
   grid-template-columns: 58px 62px 58px 36px 36px 1fr;
   gap: 4px;
-  padding: 6px 16px;
+  padding: 5px 16px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ts);
-  border-bottom: 1px solid rgba(71, 98, 145, 0.09);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   align-items: center;
 }
 
-.trade-row:hover { background: rgba(255, 255, 255, 0.03); }
-.trade-row .hi { color: var(--tw); font-weight: 600; }
-.trade-row .buy { color: var(--green-bright); font-weight: 600; }
-.trade-row .sell { color: var(--red-bright); font-weight: 600; }
-.trade-row .unk { color: var(--tt); }
+.trade-row:hover { background: rgba(255, 255, 255, 0.025); }
+.trade-row .hi   { color: var(--tw); }
+.trade-row .buy  { color: var(--green-bright); }
+.trade-row .sell { color: var(--red-bright); }
+.trade-row .unk  { color: var(--tt); }
 
 .tag {
   display: inline-block;
   padding: 1px 5px;
   font-family: var(--font);
   font-size: 9px;
-  font-weight: 600;
+  font-weight: 500;
   border-radius: 3px;
   background: var(--s2);
   color: var(--ts);
 }
 .tag.stale { color: var(--orange); background: var(--orange-soft); }
-.tag.iso   { color: var(--cyan); background: rgba(34, 211, 238, 0.14); }
+.tag.iso   { color: #93c5fd; background: rgba(91, 141, 239, 0.16); }
 
 .detail-empty {
-  padding: 20px 16px;
+  padding: 18px 16px;
   font-size: 12px;
   color: var(--tt);
   text-align: center;
-  line-height: 1.5;
 }
 
 #limits-banner {
@@ -471,14 +404,9 @@
   width: 100%;
   padding: 8px 0;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--tt);
 }
 
-#limits-banner-body {
-  font-size: 10px;
-  color: var(--tt);
-  line-height: 1.5;
-}
-
+#limits-banner-body { font-size: 10px; color: var(--tt); line-height: 1.5; }
 #limits-banner.collapsed #limits-banner-body { display: none; }

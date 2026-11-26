@@ -84,21 +84,9 @@ export class DetailPane {
     }
   }
 
-  isCollapsed() {
-    return this.el.classList.contains('collapsed');
-  }
-
-  expand() {
-    this.el.classList.remove('collapsed');
-  }
-
-  collapse() {
-    this.el.classList.add('collapsed');
-  }
-
-  toggle() {
-    this.el.classList.toggle('collapsed');
-  }
+  expand() { this.el.classList.remove('collapsed'); }
+  collapse() { this.el.classList.add('collapsed'); }
+  toggle() { this.el.classList.toggle('collapsed'); }
 
   openLoading(bucket, symbol, resolution) {
     this.expand();
@@ -125,12 +113,12 @@ export class DetailPane {
     );
 
     const conf = detail.confidence || 'LOW';
-    const sideTagCls = side === 'BUY' ? 'bullish' : side === 'SELL' ? 'bearish' : side === 'MIXED' ? 'amber' : 'slate';
+    const sideTagCls = side === 'BUY' ? 'bullish' : side === 'SELL' ? 'bearish' : side === 'MIXED' ? 'indigo' : 'slate';
     const confTagCls = conf === 'HIGH' ? 'bullish' : conf === 'MEDIUM' ? 'amber' : 'slate';
     if (this.topBadgesEl) {
       const isoCount = (detail.trades || []).filter((t) => t.iso).length;
-      const isoBadge = isoCount > 0 ? `<span class="uw-tag purple">ISO ×${isoCount}</span>` : '';
-      this.topBadgesEl.innerHTML = `${isoBadge}<span class="uw-tag ${sideTagCls}">${escapeHtml(side)}</span><span class="uw-tag ${confTagCls}">${escapeHtml(conf)} CONF</span>`;
+      const isoBadge = isoCount > 0 ? `<span class="uw-tag indigo">ISO ×${isoCount}</span>` : '';
+      this.topBadgesEl.innerHTML = `${isoBadge}<span class="uw-tag ${sideTagCls}">${escapeHtml(side)}</span><span class="uw-tag ${confTagCls}">${escapeHtml(conf)}</span>`;
     }
 
     this.heroNumEl.textContent = detail.total_notional > 0
@@ -152,7 +140,7 @@ export class DetailPane {
       this.balanceMarkerEl.style.left = `${Math.max(4, Math.min(96, balancePos)).toFixed(1)}%`;
     }
 
-    this.summaryLineEl.textContent = `${detail.large_prints} institutional prints across FINRA Facility D · ${unkPct.toFixed(0)}% midpoint/cross`;
+    this.summaryLineEl.textContent = `${detail.large_prints} institutional prints on FINRA Facility D · ${unkPct.toFixed(0)}% midpoint/cross`;
 
     const bvcPct = detail.bvc_buy_fraction != null ? `${Math.round(detail.bvc_buy_fraction * 100)}% buy` : 'n/a';
     const bvcStatus = detail.bvc_agrees === true ? 'Agrees' : detail.bvc_agrees === false ? 'Diverges' : 'Neutral';
@@ -162,19 +150,19 @@ export class DetailPane {
       this.bvcBadgeEl.textContent = bvcStatus;
     }
     const effStale = detail.effective_stale_ms ? Math.round(detail.effective_stale_ms) : 500;
-    this.bvcLineEl.innerHTML = `BVC implies <strong>${bvcPct}</strong> · Stale &gt;${effStale}ms: <strong>${detail.stale_count}</strong> · Late: <strong>${detail.late_count ?? 0}</strong> · Retail: <strong>${detail.retail_count ?? 0}</strong>`;
+    this.bvcLineEl.innerHTML = `BVC implies <strong>${bvcPct}</strong> · Stale &gt;${effStale}ms: <strong>${detail.stale_count}</strong> · Late: <strong>${detail.late_count ?? 0}</strong>`;
 
     const progs = detail.programs || [];
     if (this.programsBadgeEl) {
-      this.programsBadgeEl.textContent = progs.length ? `${progs.length} program${progs.length > 1 ? 's' : ''}` : 'Single prints';
-      this.programsBadgeEl.className = `uw-tag ${progs.length ? 'purple' : 'slate'}`;
+      this.programsBadgeEl.textContent = progs.length ? `${progs.length} cluster${progs.length > 1 ? 's' : ''}` : 'Single prints';
+      this.programsBadgeEl.className = `uw-tag ${progs.length ? 'indigo' : 'slate'}`;
     }
     if (this.programsDescEl) {
       if (progs.length) {
         const topP = progs[0];
-        this.programsDescEl.textContent = `Cluster P${topP.cluster_id} (${topP.side}): ${topP.print_count} prints, ${fmtVol(topP.total_shares)} sh (${fmtMoney(topP.total_notional)}) within 90s window.`;
+        this.programsDescEl.textContent = `Program P${topP.cluster_id} (${topP.side}): ${topP.print_count} prints, ${fmtVol(topP.total_shares)} sh (${fmtMoney(topP.total_notional)}).`;
       } else {
-        this.programsDescEl.textContent = 'Printed independently, not grouped into a 90-second sweep cluster.';
+        this.programsDescEl.textContent = 'Printed independently, not grouped into a 90-second cluster.';
       }
     }
 
@@ -194,7 +182,7 @@ export class DetailPane {
     }
 
     if (!detail.trades || detail.trades.length === 0) {
-      this.tradesEl.innerHTML = '<div class="detail-empty">No qualifying institutional FINRA (D) prints in this bucket. Adjust Min Block thresholds in ⚙ if inspecting smaller prints.</div>';
+      this.tradesEl.innerHTML = '<div class="detail-empty">No qualifying institutional FINRA (D) prints in this bucket.</div>';
       return;
     }
 

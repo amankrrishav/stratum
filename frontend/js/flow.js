@@ -92,11 +92,8 @@ export class FlowTableManager {
   }
 
   _filteredRows() {
-    // Newest first, prioritizing flagged buckets if same filter
     const list = [...this.candles].sort((a, b) => b.time - a.time);
-    if (this.filter === 'flagged') {
-      return list.filter((c) => c.flagged);
-    }
+    if (this.filter === 'flagged') return list.filter((c) => c.flagged);
     if (this.filter === 'BUY' || this.filter === 'SELL' || this.filter === 'MIXED') {
       return list.filter((c) => c.side === this.filter);
     }
@@ -115,8 +112,8 @@ export class FlowTableManager {
     if (!rows.length) {
       this.tbodyEl.innerHTML = `
         <tr>
-          <td colspan="10" style="text-align:center;color:var(--tt);padding:26px;font-family:var(--font)">
-            No tick-backed dark pool buckets match the active filter (${escapeHtml(this.filter)}).
+          <td colspan="10" style="text-align:center;color:var(--tt);padding:24px;font-family:var(--font)">
+            No tick-backed dark pool buckets match "${escapeHtml(this.filter)}".
           </td>
         </tr>
       `;
@@ -125,17 +122,16 @@ export class FlowTableManager {
 
     const display = rows.slice(0, 120);
     this.tbodyEl.innerHTML = display.map((b) => {
-      const side = b.side || (b.flagged ? 'UNKNOWN' : '—');
+      const side = b.side || (b.flagged ? 'UNKNOWN' : 'MID');
       const isSelected = b.time === this.selectedTime;
       const isUp = b.close >= b.open;
       const tags = [];
-      if (b.flagged) tags.push('<span class="uw-tag purple">Anomaly</span>');
+      if (b.flagged) tags.push('<span class="uw-tag indigo">Anomaly</span>');
       if (b.programs > 0) tags.push(`<span class="uw-tag blue">${b.programs} Prog</span>`);
       if (b.side === 'BUY') tags.push('<span class="uw-tag bullish">Bullish</span>');
       else if (b.side === 'SELL') tags.push('<span class="uw-tag bearish">Bearish</span>');
       else if (b.side === 'MIXED') tags.push('<span class="uw-tag amber">Mixed</span>');
-      if (b.confidence === 'HIGH') tags.push('<span class="uw-tag slate">High Conf</span>');
-      if (b.session === 'PRE' || b.session === 'POST') tags.push(`<span class="uw-tag slate">${b.session}</span>`);
+      if (b.confidence === 'HIGH') tags.push('<span class="uw-tag slate">High conf</span>');
       if (!tags.length) tags.push('<span class="uw-tag slate">Baseline</span>');
 
       const zTxt = b.z_score != null ? `${b.z_score >= 0 ? '+' : ''}${b.z_score.toFixed(2)}σ` : '—';
@@ -151,7 +147,7 @@ export class FlowTableManager {
           <td class="num">${b.large_prints}</td>
           <td class="num ${volHighlight}">${fmtVol(b.oex_volume)}</td>
           <td class="num">${fmtMoney(b.notional)}</td>
-          <td class="num" style="color:${(b.z_score || 0) >= 2 ? 'var(--purple)' : 'var(--ts)'}">${zTxt}</td>
+          <td class="num" style="color:${(b.z_score || 0) >= 2 ? 'var(--indigo-hi)' : 'var(--ts)'}">${zTxt}</td>
           <td>${tags.join('')}</td>
         </tr>
       `;

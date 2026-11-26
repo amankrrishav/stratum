@@ -455,7 +455,7 @@ export class TickerIntelligenceHub {
       <path d="M 22 65 A 48 48 0 0 1 118 65" fill="none" stroke="url(#gauge-grad-${canvasId})" stroke-width="8" stroke-linecap="round" />
       <!-- Needle line -->
       <line x1="${cx}" y1="${cy}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" />
-      <circle cx="${cx}" cy="${cy}" r="4" fill="#c084fc" />
+      <circle cx="${cx}" cy="${cy}" r="4" fill="#f1f5f9" />
     `;
   }
 
