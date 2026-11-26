@@ -1,166 +1,243 @@
+/* ==============================
+   STRATUM — Settings Overlay
+   ============================== */
+
 #settings-overlay {
   position: fixed;
-  top: 48px;
-  right: 0;
-  bottom: 24px;
-  width: 300px;
-  background: var(--s1);
+  top: 0;
+  right: -400px;
+  width: 380px;
+  height: 100vh;
+  z-index: 200;
+  background: var(--bg-elevated);
   border-left: 1px solid var(--border);
-  z-index: 100;
-  padding: 16px;
+  box-shadow: -4px 0 24px rgba(0,0,0,0.5);
   overflow-y: auto;
-  display: none;
+  transition: right 0.3s var(--ease);
+  padding: 20px;
 }
 
-#settings-overlay.open {
-  display: block;
-}
+#settings-overlay.open { right: 0; }
 
 .ov-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 14px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  justify-content: space-between;
+  margin-bottom: 24px;
 }
 
 .ov-title {
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--ts);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--tw);
 }
 
 .ov-close {
-  color: var(--ts);
-  font-size: 12px;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  color: var(--tt);
+  border-radius: var(--radius);
+  transition: all var(--duration) var(--ease);
+}
+
+.ov-close:hover {
+  color: var(--tw);
   background: var(--s2);
 }
 
+/* ── Slider Labels ── */
 .ov-label {
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--ts);
-  margin-bottom: 4px;
-  margin-top: 12px;
+  margin-top: 16px;
+  margin-bottom: 6px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
 }
 
 .ov-label span {
-  color: var(--tp);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent);
+  font-size: 12px;
 }
 
+/* ── Range Sliders ── */
 input[type="range"] {
+  -webkit-appearance: none;
   width: 100%;
-  height: 2px;
-  accent-color: var(--accent);
-  background: var(--border);
-  cursor: pointer;
-  margin-top: 4px;
+  height: 4px;
+  background: var(--s2);
+  border-radius: 2px;
+  outline: none;
 }
 
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  background: var(--accent);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 0 6px rgba(56,189,248,0.3);
+  transition: transform var(--duration) var(--ease);
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* ── Rows ── */
 .ov-row {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-top: 14px;
-  font-size: 11px;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-lite);
+}
+
+.ov-row label {
+  font-size: 12px;
   color: var(--ts);
+  font-weight: 500;
 }
 
+/* ── Checkbox Toggle Switch ── */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  width: 36px;
+  height: 20px;
+  background: var(--s3);
+  border-radius: 10px;
+  position: relative;
+  cursor: pointer;
+  transition: background var(--duration) var(--ease);
+}
+
+input[type="checkbox"]::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: var(--ts);
+  border-radius: 50%;
+  transition: all var(--duration) var(--ease);
+}
+
+input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+
+input[type="checkbox"]:checked::after {
+  left: 18px;
+  background: var(--tw);
+}
+
+/* ── Select ── */
 .ov-select {
-  background: var(--s2);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tw);
+  background: var(--s1);
   border: 1px solid var(--border);
-  color: var(--tp);
-  padding: 3px 6px;
-  font-size: 11px;
   border-radius: var(--radius);
 }
 
+/* ── Buttons ── */
 .ov-btn {
-  display: block;
   width: 100%;
-  margin-top: 18px;
-  padding: 8px;
-  border: 1px solid var(--accent);
+  padding: 10px;
+  margin-top: 20px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--tw);
+  background: var(--accent);
   border-radius: var(--radius);
-  color: var(--accent);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  text-align: center;
+  transition: all var(--duration) var(--ease);
+  letter-spacing: 0.3px;
 }
 
 .ov-btn:hover {
-  background: var(--accent-a);
+  background: #0ea5e9;
+  box-shadow: 0 2px 12px rgba(56,189,248,0.3);
 }
 
 .ov-btn-secondary {
-  display: block;
   width: 100%;
-  margin-top: 10px;
-  padding: 7px;
+  padding: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ts);
+  background: var(--s1);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  color: var(--ts);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  text-align: center;
-  background: var(--s2);
+  transition: all var(--duration) var(--ease);
 }
 
 .ov-btn-secondary:hover {
-  color: var(--tp);
-  border-color: #3a3a3a;
+  color: var(--tw);
+  border-color: var(--accent);
 }
 
 .ov-reset {
-  display: block;
   width: 100%;
-  text-align: center;
-  margin-top: 12px;
+  padding: 8px;
+  margin-top: 8px;
   font-size: 11px;
+  font-weight: 600;
   color: var(--tt);
-  text-decoration: underline;
+  transition: color var(--duration) var(--ease);
 }
 
-.ov-reset:hover {
-  color: var(--ts);
-}
+.ov-reset:hover { color: var(--red); }
 
+/* ── About / Notes ── */
 .ov-about {
-  margin-top: 18px;
-  padding: 10px 12px;
-  background: var(--s2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-lite);
+  text-align: center;
 }
 
 .ov-about-corp {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--accent);
-  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--ts);
 }
 
 .ov-about-desc {
   font-size: 10px;
-  color: var(--ts);
-  margin-top: 3px;
-  line-height: 1.4;
+  color: var(--tt);
+  margin-top: 4px;
 }
 
 .ov-note {
   margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  padding: 10px;
   font-size: 10px;
   color: var(--tt);
-  line-height: 1.5;
+  background: var(--s1);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-lite);
+  line-height: 1.6;
 }
 
+.ov-note code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent);
+  padding: 1px 4px;
+  background: var(--accent-a);
+  border-radius: 3px;
+}

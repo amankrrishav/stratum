@@ -928,3 +928,4 @@ class IntelligenceService:
             except Exception as exc:
                 logger.debug("Background daemon loop error: %s", exc)
             time.sleep(45)  # run auto-updater every 45s
+

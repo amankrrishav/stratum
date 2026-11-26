@@ -18,7 +18,7 @@ class DarkPoolOverlayRenderer {
         const w = Math.max(2, Math.round(c.endX - c.startX));
 
         // Subtle dark slate casing fill
-        context.fillStyle = 'rgba(20, 26, 42, 0.44)';
+        context.fillStyle = 'rgba(15, 23, 42, 0.44)';
         context.fillRect(left, 0, w, mediaSize.height);
 
         // Faint border lines to mark session start/end
@@ -33,7 +33,7 @@ class DarkPoolOverlayRenderer {
 
         // Discreet monospace session tag at the top
         if (c.label && w >= 32) {
-          context.font = '8px "JetBrains Mono", "Courier New", monospace';
+          context.font = '8px "Inter", "Helvetica Neue", sans-serif';
           context.textAlign = 'left';
           context.fillStyle = 'rgba(148, 163, 184, 0.55)';
           context.fillText(c.label, left + 4, 11);
@@ -59,7 +59,7 @@ class DarkPoolOverlayRenderer {
         context.stroke();
 
         if (item.label) {
-          context.font = '9px "JetBrains Mono", "Courier New", monospace';
+          context.font = '9px "Inter", "Helvetica Neue", sans-serif';
           context.textAlign = 'center';
           context.fillStyle = item.labelColor;
           context.fillText(item.label, item.x, 12);
@@ -228,26 +228,26 @@ export class DualChartManager {
 
     const baseOpts = {
       layout: {
-        background: { color: '#0d0d0d' },
-        textColor: '#787878',
-        fontFamily: '"JetBrains Mono", "Fira Code", monospace',
+        background: { color: '#0b1120' },
+        textColor: '#94a3b8',
+        fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: '#171717' },
-        horzLines: { color: '#171717' },
+        vertLines: { color: 'rgba(56, 78, 119, 0.12)' },
+        horzLines: { color: 'rgba(56, 78, 119, 0.12)' },
       },
       crosshair: {
         mode: window.LightweightCharts.CrosshairMode.Normal,
-        vertLine: { color: 'rgba(120,120,120,0.45)', style: 2, labelBackgroundColor: '#1c1c1c' },
-        horzLine: { color: 'rgba(120,120,120,0.35)', style: 2, labelBackgroundColor: '#1c1c1c' },
+        vertLine: { color: 'rgba(148,163,184,0.3)', style: 2, labelBackgroundColor: '#131c31' },
+        horzLine: { color: 'rgba(148,163,184,0.25)', style: 2, labelBackgroundColor: '#131c31' },
       },
       rightPriceScale: {
-        borderColor: '#2a2a2a',
+        borderColor: 'rgba(56, 78, 119, 0.35)',
         minimumWidth: 68,
       },
       timeScale: {
-        borderColor: '#2a2a2a',
+        borderColor: 'rgba(56, 78, 119, 0.35)',
         timeVisible: true,
         secondsVisible: false,
       },
@@ -291,7 +291,7 @@ export class DualChartManager {
       crosshairMarkerRadius: 4,
       crosshairMarkerBorderColor: '#ffffff',
       crosshairMarkerBorderWidth: 1.5,
-      crosshairMarkerBackgroundColor: '#0d0d0d',
+      crosshairMarkerBackgroundColor: '#0b1120',
       priceLineVisible: true,
       lastValueVisible: true,
     });
@@ -306,8 +306,8 @@ export class DualChartManager {
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    this.candleChart.priceScale('volume').applyOptions({
-      scaleMargins: { top: 0.80, bottom: 0.0 },
+      this.candleChart.priceScale('volume').applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0.0 },
     });
 
     this.oexSeries = this.oexChart.addHistogramSeries({
@@ -516,10 +516,10 @@ export class DualChartManager {
         time: c.time,
         value: c.has_tick_data ? c.oex_pct : 0,
         color: !c.has_tick_data
-          ? '#1c1c1c'
+          ? 'rgba(15, 23, 42, 0.5)'
           : c.flagged
             ? 'rgba(192, 132, 252, 0.72)'
-            : '#2f2f2f',
+            : 'rgba(56, 78, 119, 0.25)',
       }))
     );
 
