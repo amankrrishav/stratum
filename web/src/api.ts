@@ -1,16 +1,31 @@
+import type {
+  BucketDetail,
+  CandlesResponse,
+  DetectionSettings,
+  MacroResponse,
+  Resolution,
+  SearchResult,
+  StatusResponse,
+  TickerIntel,
+} from './types';
+
 const PARAM_API = new URLSearchParams(window.location.search).get('api');
 const STORED_API = localStorage.getItem('dp_api_base');
 const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
 
-// Default to same-origin when served via FastAPI; allow override via ?api= or localStorage for GitHub Pages
-export const API_BASE = (PARAM_API || STORED_API || (IS_GITHUB_PAGES ? 'https://darkpool-detector-api.onrender.com' : '')).replace(/\/$/, '');
+export const API_BASE = (
+  PARAM_API ||
+  STORED_API ||
+  (IS_GITHUB_PAGES ? 'https://darkpool-detector-api.onrender.com' : '')
+).replace(/\/$/, '');
 
-async function request(path, options = {}) {
+async function request<T>(path: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const url = `${API_BASE}${path}`;
   const { timeoutMs = 25000, signal: callerSignal, ...fetchOpts } = options;
   const controller = !callerSignal ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  let res;
+
+  let res: Response;
   try {
     res = await fetch(url, {
       headers: { 'Content-Type': 'application/json' },
@@ -18,48 +33,52 @@ async function request(path, options = {}) {
       signal: callerSignal || controller?.signal,
     });
   } catch (err) {
-    if (err && err.name === 'AbortError') {
+    if (err instanceof Error && err.name === 'AbortError') {
       throw new Error(`Request timeout (${Math.round(timeoutMs / 1000)}s)`);
     }
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
   }
+
   if (!res.ok) {
     const text = await res.text();
     let msg = `HTTP ${res.status}`;
     try {
       const parsed = JSON.parse(text);
-      if (parsed.detail) msg = parsed.detail;
-    } catch (_) {
+      if (parsed.detail) msg = String(parsed.detail);
+    } catch {
       if (text) msg = text.slice(0, 140);
     }
     throw new Error(msg);
   }
-  return res.json();
+
+  return res.json() as Promise<T>;
 }
 
-export function fetchDefaults() {
+export function fetchDefaults(): Promise<{ tickers: string[]; thresholds: Partial<DetectionSettings> }> {
   return request('/api/defaults');
 }
 
-export function fetchMacro() {
+export function fetchMacro(): Promise<MacroResponse> {
   return request('/api/macro');
 }
 
-export function fetchTickerProfile(symbol) {
-  return request(`/api/ticker-profile?symbol=${encodeURIComponent(symbol)}`);
-}
-
-export function fetchTickerIntel(symbol, force = false) {
+export function fetchTickerIntel(symbol: string, force = false): Promise<TickerIntel> {
   return request(`/api/ticker-intel?symbol=${encodeURIComponent(symbol)}&force=${force}`);
 }
 
-export function searchTickers(query = '', limit = 15) {
+export function searchTickers(query = '', limit = 15): Promise<{ query: string; results: SearchResult[] }> {
   return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`);
 }
 
-export function fetchCandles(params) {
+export function fetchCandles(
+  params: DetectionSettings & {
+    symbol: string;
+    resolution: Resolution;
+    auto_fetch?: boolean;
+  }
+): Promise<CandlesResponse> {
   const qs = new URLSearchParams({
     symbol: params.symbol,
     resolution: params.resolution,
@@ -78,7 +97,20 @@ export function fetchCandles(params) {
   return request(`/api/candles?${qs.toString()}`);
 }
 
-export function fetchBucketDetail(params) {
+export function fetchBucketDetail(
+  params: DetectionSettings & {
+    symbol: string;
+    resolution: Resolution;
+    bucket_time: number;
+    bvc_buy_fraction?: number | null;
+    z_score?: number | null;
+    baseline_oex_pct?: number | null;
+    oex_pct?: number;
+    oex_volume?: number;
+    volume?: number;
+    close?: number;
+  }
+): Promise<BucketDetail> {
   const qs = new URLSearchParams({
     symbol: params.symbol,
     resolution: params.resolution,
@@ -101,11 +133,15 @@ export function fetchBucketDetail(params) {
   return request(`/api/trades?${qs.toString()}`);
 }
 
-export function fetchStatus(symbol) {
+export function fetchStatus(symbol: string): Promise<StatusResponse> {
   return request(`/api/status?symbol=${encodeURIComponent(symbol)}`);
 }
 
-export function triggerBackfill(symbol, days = 5, force = false) {
+export function triggerBackfill(
+  symbol: string,
+  days = 5,
+  force = false
+): Promise<{ mode: string; message: string }> {
   return request('/api/fetch', {
     method: 'POST',
     body: JSON.stringify({ symbol, days, force }),
