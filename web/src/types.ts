@@ -1,7 +1,7 @@
 export type Resolution = '1m' | '1h' | '1d' | '1w' | '1M' | '1Y';
 export type SizeMode = 'or' | 'and';
 export type FlowSide = 'BUY' | 'SELL' | 'MIXED' | 'UNKNOWN';
-export type ViewTab = 'terminal' | 'charts' | 'snapshot';
+export type ViewTab = 'terminal' | 'charts' | 'intelligence';
 
 export interface CandleBucket {
   time: number;
@@ -173,6 +173,53 @@ export interface DetectionSettings {
   suppress_auction: boolean;
 }
 
+export interface PivotSet {
+  s3?: number | null;
+  s2?: number | null;
+  s1?: number | null;
+  pivot?: number | null;
+  r1?: number | null;
+  r2?: number | null;
+  r3?: number | null;
+}
+
+export interface AnalystRow {
+  analyst_name: string;
+  firm: string;
+  stars: number;
+  action: string;
+  rating: string;
+  price_target: number;
+  date: string;
+}
+
+export interface OscillatorRow {
+  name: string;
+  period: string;
+  value: number;
+  signal: string;
+  interpretation: string;
+}
+
+export interface MovingAverageRow {
+  type: string;
+  period: number;
+  value: number;
+  distance: number;
+  distance_pct: number;
+  signal: string;
+}
+
+export interface EarningsQuarterRow {
+  fiscal_quarter: string;
+  report_date: string;
+  eps_est: number | null;
+  eps_actual: number | null;
+  eps_surprise?: number | null;
+  eps_surprise_pct?: number | null;
+  no_of_estimates?: string;
+}
+
 export interface TickerIntel {
   symbol: string;
   name?: string;
@@ -183,6 +230,8 @@ export interface TickerIntel {
   prev_close?: number | null;
   change?: number | null;
   change_pct?: number | null;
+  source?: string;
+  updated_at?: number;
   key_facts?: Array<{
     tag: string;
     type: string;
@@ -205,15 +254,8 @@ export interface TickerIntel {
     hold_count?: number;
     sell_count?: number;
     total_analysts?: number;
-    analysts_table?: Array<{
-      analyst_name: string;
-      firm: string;
-      stars: number;
-      action: string;
-      rating: string;
-      price_target: number;
-      date: string;
-    }>;
+    analysts_table?: AnalystRow[];
+    source?: string;
   };
   darkpool_footprint?: {
     oex_pct_session?: number | null;
@@ -230,35 +272,19 @@ export interface TickerIntel {
     summary_rating?: string;
     summary_score?: number;
     oscillators_rating?: string;
+    oscillators_counts?: { buy?: number; neutral?: number; sell?: number };
     moving_averages_rating?: string;
-    oscillators?: Array<{
-      name: string;
-      period: string;
-      value: number;
-      signal: string;
-      interpretation: string;
-    }>;
-    moving_averages?: Array<{
-      type: string;
-      period: number;
-      value: number;
-      distance: number;
-      distance_pct: number;
-      signal: string;
-    }>;
+    moving_averages_counts?: { buy?: number; sell?: number };
+    oscillators?: OscillatorRow[];
+    moving_averages?: MovingAverageRow[];
+    pivots?: Record<string, PivotSet>;
   };
   earnings?: {
     date?: string;
     consensus_eps_estimate?: number | null;
     consensus_revenue_estimate?: number | null;
   };
-  earnings_history?: Array<{
-    fiscal_quarter: string;
-    report_date: string;
-    eps_est: number | null;
-    eps_actual: number | null;
-    no_of_estimates?: string;
-  }>;
+  earnings_history?: EarningsQuarterRow[];
   financials?: {
     total_revenue?: number | null;
     gross_profit?: number | null;
@@ -267,6 +293,16 @@ export interface TickerIntel {
     gross_margin_pct?: number | null;
     operating_margin_pct?: number | null;
     net_margin_pct?: number | null;
+  };
+  company_profile?: {
+    sector?: string;
+    industry?: string;
+    ceo?: string;
+    employees?: string | number;
+    website?: string;
+    headquarters?: string;
+    description?: string;
+    market_cap?: number;
   };
   news?: Array<{
     title: string;

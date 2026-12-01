@@ -309,9 +309,9 @@ export function PrintInspector({
       </div>
 
       {/* Classified Prints AG Grid */}
-      <div className="flex-1 min-h-[220px]">
+      <div className="relative flex-1 min-h-[280px]">
         {detail && detail.trades.length > 0 ? (
-          <div className="h-[260px] w-full">
+          <div className="h-[280px] lg:absolute lg:inset-0 lg:h-full w-full">
             <AgGridReact<ClassifiedPrint>
               theme={zincCompactGridTheme}
               rowData={detail.trades}

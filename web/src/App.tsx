@@ -10,12 +10,12 @@ import {
 } from './api';
 import { DualChartPane } from './components/DualChartPane';
 import { FlowGrid } from './components/FlowGrid';
+import { IntelligenceHub } from './components/IntelligenceHub';
 import { MacroStrip } from './components/MacroStrip';
 import { MultiChartsGrid } from './components/MultiChartsGrid';
 import { Navbar } from './components/Navbar';
 import { PrintInspector } from './components/PrintInspector';
 import { DEFAULT_SETTINGS, SettingsDrawer } from './components/SettingsDrawer';
-import { TickerSnapshot } from './components/TickerSnapshot';
 import { deriveDarkPoolLevels } from './lib/format';
 import type {
   BucketDetail,
@@ -442,45 +442,50 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex flex-1 flex-col min-h-0">
+      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col border-x border-zinc-900 min-h-0">
         {activeView === 'terminal' && (
-          <div className="flex flex-1 flex-col lg:flex-row min-h-0">
-            <div className="flex flex-1 flex-col min-w-0">
-              <DualChartPane
-                symbol={symbol}
-                resolution={resolution}
-                candles={candles}
-                levels={levels}
-                selectedTime={selectedBucket?.time ?? null}
-                spotPrice={spotPrice}
-                changePct={changePct}
-                modeLabel={modeLabel}
-                effectiveNotional={effNotional}
-                effectiveStaleMs={effStaleMs}
-                baselineMode={baselineMode}
-                showExtendedHours={showExtHours}
-                onToggleExtendedHours={() => setShowExtHours((v) => !v)}
-                onSelectBucket={(b) => void openBucketDetail(b)}
-              />
+          <div className="flex flex-1 flex-col">
+            <div className="flex flex-col lg:flex-row min-h-0">
+              <div className="flex flex-1 flex-col min-w-0">
+                <DualChartPane
+                  symbol={symbol}
+                  resolution={resolution}
+                  candles={candles}
+                  levels={levels}
+                  selectedTime={selectedBucket?.time ?? null}
+                  spotPrice={spotPrice}
+                  changePct={changePct}
+                  modeLabel={modeLabel}
+                  effectiveNotional={effNotional}
+                  effectiveStaleMs={effStaleMs}
+                  baselineMode={baselineMode}
+                  showExtendedHours={showExtHours}
+                  onToggleExtendedHours={() => setShowExtHours((v) => !v)}
+                  onSelectBucket={(b) => void openBucketDetail(b)}
+                />
 
-              <FlowGrid
+                <FlowGrid
+                  symbol={symbol}
+                  resolution={resolution}
+                  candles={candles}
+                  selectedTime={selectedBucket?.time ?? null}
+                  onSelectBucket={(b) => void openBucketDetail(b)}
+                />
+              </div>
+
+              <PrintInspector
                 symbol={symbol}
                 resolution={resolution}
-                candles={candles}
-                selectedTime={selectedBucket?.time ?? null}
-                onSelectBucket={(b) => void openBucketDetail(b)}
+                bucket={selectedBucket}
+                detail={bucketDetail}
+                loading={detailLoading}
+                collapsed={inspectorCollapsed}
+                onCollapse={() => setInspectorCollapsed(true)}
               />
             </div>
 
-            <PrintInspector
-              symbol={symbol}
-              resolution={resolution}
-              bucket={selectedBucket}
-              detail={bucketDetail}
-              loading={detailLoading}
-              collapsed={inspectorCollapsed}
-              onCollapse={() => setInspectorCollapsed(true)}
-            />
+            {/* All 8 Institutional Intelligence Sections directly below Chart & Flow */}
+            <IntelligenceHub symbol={symbol} intel={intel} candles={candles} embedded />
           </div>
         )}
 
@@ -497,8 +502,8 @@ export default function App() {
           />
         )}
 
-        {activeView === 'snapshot' && (
-          <TickerSnapshot symbol={symbol} intel={intel} candles={candles} />
+        {activeView === 'intelligence' && (
+          <IntelligenceHub symbol={symbol} intel={intel} candles={candles} />
         )}
       </main>
 

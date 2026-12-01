@@ -229,7 +229,7 @@ export function Navbar({
             [
               ['terminal', 'Terminal'],
               ['charts', 'Multi-Charts'],
-              ['snapshot', 'Snapshot'],
+              ['intelligence', 'Intelligence'],
             ] as Array<[ViewTab, string]>
           ).map(([id, label]) => (
             <button

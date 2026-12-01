@@ -20,6 +20,27 @@ export function FlowGrid({ symbol, resolution, candles, selectedTime, onSelectBu
 
   const tickCandles = useMemo(() => candles.filter((c) => c.has_tick_data), [candles]);
   const flaggedCount = useMemo(() => tickCandles.filter((c) => c.flagged).length, [tickCandles]);
+  const summaryStats = useMemo(() => {
+    let dpVol = 0;
+    let dpNotional = 0;
+    let buyWeighted = 0;
+    let knownWeighted = 0;
+    for (const c of tickCandles) {
+      dpVol += c.oex_volume || 0;
+      dpNotional += c.notional || 0;
+      const b = c.buy_pct || 0;
+      const s = c.sell_pct || 0;
+      if (b + s > 0) {
+        buyWeighted += b;
+        knownWeighted += b + s;
+      }
+    }
+    return {
+      dpVol,
+      dpNotional,
+      buyShare: knownWeighted > 0 ? Math.round((buyWeighted / knownWeighted) * 100) : null,
+    };
+  }, [tickCandles]);
 
   const rowData = useMemo(() => {
     const sorted = [...tickCandles].sort((a, b) => b.time - a.time);
@@ -122,9 +143,32 @@ export function FlowGrid({ symbol, resolution, candles, selectedTime, onSelectBu
             : { color: '#71717a', fontWeight: 400 },
       },
       {
+        headerName: 'LR / EMO Balance',
+        width: 118,
+        sortable: false,
+        cellRenderer: (p: { data?: CandleBucket }) => {
+          const b = p.data;
+          if (!b) return null;
+          const bp = Math.max(0, Math.min(100, b.buy_pct || 0));
+          const sp = Math.max(0, Math.min(100, b.sell_pct || 0));
+          const known = bp + sp;
+          return (
+            <div className="flex h-full items-center gap-1.5">
+              <div className="flex h-1.5 flex-1 overflow-hidden rounded-sm bg-zinc-900">
+                <div className="bg-emerald-500" style={{ width: `${bp}%` }} />
+                <div className="bg-red-500" style={{ width: `${sp}%` }} />
+              </div>
+              <span className="w-7 text-right font-mono text-[10px] text-zinc-500 tabular-nums">
+                {known > 0 ? `${Math.round(bp)}%` : '—'}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
         headerName: 'Signals',
         flex: 1,
-        minWidth: 165,
+        minWidth: 145,
         sortable: false,
         cellRenderer: (p: { data?: CandleBucket }) => {
           const b = p.data;
@@ -197,13 +241,27 @@ export function FlowGrid({ symbol, resolution, candles, selectedTime, onSelectBu
           </div>
         </div>
 
-        <div className="font-mono text-[11px] text-zinc-500 tabular-nums">
-          {rowData.length} buckets · {flaggedCount} flagged
+        <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-500 tabular-nums">
+          <span>DP {fmtVol(summaryStats.dpVol)} sh</span>
+          <span className="text-zinc-800">·</span>
+          <span>{fmtMoney(summaryStats.dpNotional)}</span>
+          {summaryStats.buyShare != null && (
+            <>
+              <span className="text-zinc-800">·</span>
+              <span className={summaryStats.buyShare >= 50 ? 'text-emerald-400' : 'text-red-400'}>
+                {summaryStats.buyShare}% Buy
+              </span>
+            </>
+          )}
+          <span className="text-zinc-800">·</span>
+          <span className="text-zinc-400">
+            {rowData.length} buckets / {flaggedCount} flagged
+          </span>
         </div>
       </div>
 
       {/* AG Grid */}
-      <div className="h-[340px] w-full flex-1 min-h-[280px]">
+      <div className="h-[310px] w-full flex-1 min-h-[260px]">
         <AgGridReact<CandleBucket>
           theme={zincGridTheme}
           rowData={rowData}
