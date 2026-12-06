@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import threading
 import time
@@ -111,11 +112,12 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         eff_notional: float,
         size_mode: str,
         exclude_retail_subpenny: bool = True,
+        max_buckets: int = 12,
     ) -> int:
         """Enrich NBBO quotes for newest unresolved flagged buckets matching active block filters."""
         if not fetcher.is_configured:
             return 0
-        flagged = [c for c in candles if c.flagged and c.large_prints > 0][-12:]
+        flagged = [c for c in candles if c.flagged and c.large_prints > 0][-max_buckets:]
         unresolved = [c for c in flagged if c.side in (None, "UNKNOWN")]
         if not unresolved:
             return 0
@@ -334,14 +336,23 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
 
         if fetcher.is_configured and auto_fetch:
             stats = cache.get_symbol_stats(sym)
-            try:
-                if stats["daily_bars_count"] == 0:
-                    fetcher.fetch_daily_bars(sym, calendar_days=1100)
-                if resolution in ("1m", "1h") and not cache.get_intraday_bars(sym, 0, 2**50):
-                    # Fast 1-call intraday bar seed (<0.4s) so candles & volume bars render immediately
-                    fetcher.fetch_intraday_bars(sym, calendar_days=7)
-            except Exception as exc:
-                warning = f"Alpaca bar seed failed: {exc}"
+            need_daily = stats["daily_bars_count"] == 0
+            need_intraday = resolution in ("1m", "1h") and not cache.get_intraday_bars(sym, 0, 2**50)
+            if need_daily or need_intraday:
+                seed_errors: list[str] = []
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = []
+                    if need_daily:
+                        futures.append(pool.submit(fetcher.fetch_daily_bars, sym, 1100))
+                    if need_intraday:
+                        futures.append(pool.submit(fetcher.fetch_intraday_bars, sym, 7))
+                    for fut in futures:
+                        try:
+                            fut.result()
+                        except Exception as exc:
+                            seed_errors.append(str(exc))
+                if seed_errors:
+                    warning = f"Alpaca bar seed failed: {'; '.join(seed_errors)}"
 
             if fetcher.needs_latest_day_refresh(sym):
                 fetcher.start_background_fetch(sym, days=1, force=False, on_complete=_on_bg_complete)
@@ -385,7 +396,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         )
 
         # Auto-enrich unresolved newest flagged buckets on first view if quotes weren't cached yet
-        flagged_tail = [c for c in candles if c.flagged and c.large_prints > 0][-12:]
+        flagged_tail = [c for c in candles if c.flagged and c.large_prints > 0][-3:]
         if fetcher.is_configured and any(c.side in (None, "UNKNOWN") for c in flagged_tail):
             used = _enrich_flagged_buckets(
                 sym,
@@ -395,6 +406,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
                 eff_notional=meta["effective_min_notional"],
                 size_mode=size_mode,
                 exclude_retail_subpenny=exclude_retail_subpenny,
+                max_buckets=3,
             )
             if used > 0:
                 candles, meta = _build(

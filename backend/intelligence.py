@@ -367,7 +367,7 @@ def fetch_tipranks_analyst_data(symbol: str) -> dict[str, Any]:
     }
     url = f"https://www.tipranks.com/api/stocks/getData/?name={sym}"
     try:
-        with httpx.Client(timeout=4.5, headers=headers) as client:
+        with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as client:
             r = client.get(url)
             if r.status_code == 200:
                 d = r.json()
@@ -499,7 +499,7 @@ def fetch_nasdaq_earnings_and_financials(symbol: str) -> dict[str, Any]:
 
     def _get_earn():
         try:
-            with httpx.Client(timeout=4.5, headers=headers) as c:
+            with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as c:
                 res = c.get(f"https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast")
                 return res.json().get("data") if res.status_code == 200 else None
         except Exception:
@@ -507,7 +507,7 @@ def fetch_nasdaq_earnings_and_financials(symbol: str) -> dict[str, Any]:
 
     def _get_fin():
         try:
-            with httpx.Client(timeout=4.5, headers=headers) as c:
+            with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as c:
                 res = c.get(f"https://api.nasdaq.com/api/company/{sym}/financials?frequency=1")
                 return res.json().get("data") if res.status_code == 200 else None
         except Exception:
@@ -841,22 +841,24 @@ class IntelligenceService:
         return intel
 
     def _build_intelligence(self, sym: str) -> dict[str, Any]:
-        """Aggregate all 9 components for the symbol."""
-        # 1. Base profile & darkpool footprint from existing services
-        profile = self.fetcher.get_ticker_profile(sym)
-        spot_price = profile.get("price")
+        """Aggregate all 9 components for the symbol in parallel."""
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_profile = pool.submit(self.fetcher.get_ticker_profile, sym)
+            f_analyst = pool.submit(fetch_tipranks_analyst_data, sym)
+            f_earn_fin = pool.submit(fetch_nasdaq_earnings_and_financials, sym)
 
-        from backend.bucketer import summarize_ticker_footprint
-        footprint = summarize_ticker_footprint(self.cache, sym, spot_price=spot_price)
+            profile = f_profile.result()
+            spot_price = profile.get("price")
 
-        # 2. Historical bars from cache for technicals
-        now_sec = int(time.time())
-        dbars = self.cache.get_daily_bars(sym, 0, now_sec + 86400)
-        technicals = compute_technicals_suite(dbars, spot_price=spot_price)
+            from backend.bucketer import summarize_ticker_footprint
+            footprint = summarize_ticker_footprint(self.cache, sym, spot_price=spot_price)
 
-        # 3. TipRanks & Nasdaq data
-        analyst = fetch_tipranks_analyst_data(sym)
-        earnings_fin = fetch_nasdaq_earnings_and_financials(sym)
+            now_sec = int(time.time())
+            dbars = self.cache.get_daily_bars(sym, 0, now_sec + 86400)
+            technicals = compute_technicals_suite(dbars, spot_price=spot_price)
+
+            analyst = f_analyst.result()
+            earnings_fin = f_earn_fin.result()
 
         # 4. Key facts synthesis
         facts = synthesize_key_facts(
@@ -911,11 +913,16 @@ class IntelligenceService:
 
     def _background_daemon(self):
         """Continuous background refresh daemon ensuring zero stale data."""
-        time.sleep(5)  # initial warm-up delay
+        time.sleep(20)  # let initial cold-boot user requests finish before pre-warming
         while True:
             try:
                 symbols = list(self._active_symbols)
+                now_mono = time.monotonic()
                 for sym in symbols[:8]:  # Refresh top active symbols
+                    with self._lock:
+                        cached = self._mem_cache.get(sym)
+                    if cached and (now_mono - cached[0]) < 120:
+                        continue
                     try:
                         intel = self._build_intelligence(sym)
                         cache_key = f"ticker_intel_v1_{sym}"

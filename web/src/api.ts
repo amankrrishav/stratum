@@ -9,36 +9,114 @@ import type {
   TickerIntel,
 } from './types';
 
-const PARAM_API = new URLSearchParams(window.location.search).get('api');
-const STORED_API = localStorage.getItem('dp_api_base');
-const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
+export const DEFAULT_REMOTE_API = 'https://darkpool-detector-api.onrender.com';
 
-export const API_BASE = (
-  PARAM_API ||
-  STORED_API ||
-  (IS_GITHUB_PAGES ? 'https://darkpool-detector-api.onrender.com' : '')
-).replace(/\/$/, '');
+function resolveApiBase(): string {
+  const params = new URLSearchParams(window.location.search);
+  const paramApi = params.get('api')?.trim() || '';
+  if (paramApi.toLowerCase() === 'reset') {
+    localStorage.removeItem('dp_api_base');
+  } else if (paramApi) {
+    localStorage.setItem('dp_api_base', paramApi);
+    return paramApi.replace(/\/$/, '');
+  }
 
-async function request<T>(path: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const storedApi = localStorage.getItem('dp_api_base')?.trim() || '';
+  const isHttpsPage = window.location.protocol === 'https:';
+  if (storedApi && !(isHttpsPage && storedApi.startsWith('http://'))) {
+    return storedApi.replace(/\/$/, '');
+  }
+
+  if (window.location.hostname.endsWith('github.io')) {
+    return DEFAULT_REMOTE_API;
+  }
+  return '';
+}
+
+export const API_BASE = resolveApiBase();
+export const IS_REMOTE_API = Boolean(API_BASE);
+
+const TRANSIENT_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 524]);
+
+export class ApiError extends Error {
+  status?: number;
+  transient: boolean;
+
+  constructor(message: string, opts: { status?: number; transient: boolean }) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = opts.status;
+    this.transient = opts.transient;
+  }
+}
+
+export function isTransientError(err: unknown): boolean {
+  if (err instanceof ApiError) return err.transient;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TypeError') return true;
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('timeout') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('network') ||
+      msg.includes('load failed')
+    );
+  }
+  return false;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const id = window.setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        window.clearTimeout(id);
+        reject(new DOMException('Aborted', 'AbortError'));
+      },
+      { once: true }
+    );
+  });
+}
+
+async function requestOnce<T>(
+  path: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
   const url = `${API_BASE}${path}`;
-  const { timeoutMs = 25000, signal: callerSignal, ...fetchOpts } = options;
-  const controller = !callerSignal ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const { timeoutMs = 35_000, signal: callerSignal, ...fetchOpts } = options;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => controller.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   let res: Response;
   try {
     res = await fetch(url, {
       headers: { 'Content-Type': 'application/json' },
       ...fetchOpts,
-      signal: callerSignal || controller?.signal,
+      signal: callerSignal?.aborted ? callerSignal : controller.signal,
     });
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`Request timeout (${Math.round(timeoutMs / 1000)}s)`);
+    if (timedOut) {
+      throw new ApiError(`Request timeout (${Math.round(timeoutMs / 1000)}s)`, { transient: true });
     }
-    throw err;
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiError(err instanceof Error ? err.message : 'Network error', { transient: true });
   } finally {
-    if (timer) clearTimeout(timer);
+    window.clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
   }
 
   if (!res.ok) {
@@ -50,10 +128,94 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
     } catch {
       if (text) msg = text.slice(0, 140);
     }
-    throw new Error(msg);
+    throw new ApiError(msg, {
+      status: res.status,
+      transient: TRANSIENT_STATUS_CODES.has(res.status),
+    });
   }
 
   return res.json() as Promise<T>;
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit & { timeoutMs?: number; retries?: number } = {}
+): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const maxRetries = options.retries ?? (method === 'GET' ? 2 : 0);
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await requestOnce<T>(path, options);
+    } catch (err) {
+      if (options.signal?.aborted) throw err;
+      if (attempt >= maxRetries || !isTransientError(err)) {
+        throw err;
+      }
+      attempt += 1;
+      const delayMs = 1200 * attempt + Math.round(Math.random() * 400);
+      await sleep(delayMs, options.signal ?? undefined);
+    }
+  }
+}
+
+export interface HealthResponse {
+  status: string;
+  product: string;
+  alpaca_configured: boolean;
+  feed: string;
+  off_exchange_code: string;
+}
+
+export function pingHealth(timeoutMs = 20_000, signal?: AbortSignal): Promise<HealthResponse> {
+  return requestOnce<HealthResponse>('/api/health', { timeoutMs, signal });
+}
+
+/**
+ * Wake remote API container (Render free tier cold boots can take 30-75s after sleep).
+ * Probes `/api/health` until 200 OK or maxWaitMs expires, reporting elapsed seconds to the UI.
+ */
+export async function wakeBackend(opts: {
+  onProgress?: (elapsedSec: number, attempt: number) => void;
+  maxWaitMs?: number;
+  signal?: AbortSignal;
+} = {}): Promise<HealthResponse> {
+  const { onProgress, maxWaitMs = 120_000, signal } = opts;
+  const startedAt = Date.now();
+  let attempt = 0;
+  let lastErr: unknown;
+
+  const progressTimer = onProgress
+    ? window.setInterval(() => {
+        const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+        onProgress(sec, attempt);
+      }, 1000)
+    : null;
+
+  try {
+    while (Date.now() - startedAt < maxWaitMs) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      attempt += 1;
+      try {
+        return await pingHealth(25_000, signal);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        lastErr = err;
+        if (!isTransientError(err)) throw err;
+        onProgress?.(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)), attempt);
+        const remaining = maxWaitMs - (Date.now() - startedAt);
+        if (remaining <= 0) break;
+        await sleep(Math.min(2200, remaining), signal);
+      }
+    }
+  } finally {
+    if (progressTimer != null) window.clearInterval(progressTimer);
+  }
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new ApiError('Backend server did not respond in time', { transient: true });
 }
 
 export function fetchDefaults(): Promise<{ tickers: string[]; thresholds: Partial<DetectionSettings> }> {
@@ -61,11 +223,13 @@ export function fetchDefaults(): Promise<{ tickers: string[]; thresholds: Partia
 }
 
 export function fetchMacro(): Promise<MacroResponse> {
-  return request('/api/macro');
+  return request('/api/macro', { timeoutMs: 25_000 });
 }
 
 export function fetchTickerIntel(symbol: string, force = false): Promise<TickerIntel> {
-  return request(`/api/ticker-intel?symbol=${encodeURIComponent(symbol)}&force=${force}`);
+  return request(`/api/ticker-intel?symbol=${encodeURIComponent(symbol)}&force=${force}`, {
+    timeoutMs: 40_000,
+  });
 }
 
 export function searchTickers(query = '', limit = 15): Promise<{ query: string; results: SearchResult[] }> {
@@ -94,7 +258,7 @@ export function fetchCandles(
     suppress_auction: String(params.suppress_auction),
     auto_fetch: String(params.auto_fetch ?? true),
   });
-  return request(`/api/candles?${qs.toString()}`);
+  return request(`/api/candles?${qs.toString()}`, { timeoutMs: 45_000 });
 }
 
 export function fetchBucketDetail(
@@ -130,11 +294,11 @@ export function fetchBucketDetail(
   if (params.oex_volume != null) qs.set('oex_volume', String(params.oex_volume));
   if (params.volume != null) qs.set('total_volume', String(params.volume));
   if (params.close != null) qs.set('ref_price', String(params.close));
-  return request(`/api/trades?${qs.toString()}`);
+  return request(`/api/trades?${qs.toString()}`, { timeoutMs: 45_000 });
 }
 
 export function fetchStatus(symbol: string): Promise<StatusResponse> {
-  return request(`/api/status?symbol=${encodeURIComponent(symbol)}`);
+  return request(`/api/status?symbol=${encodeURIComponent(symbol)}`, { timeoutMs: 20_000 });
 }
 
 export function triggerBackfill(
@@ -145,5 +309,6 @@ export function triggerBackfill(
   return request('/api/fetch', {
     method: 'POST',
     body: JSON.stringify({ symbol, days, force }),
+    timeoutMs: 30_000,
   });
 }

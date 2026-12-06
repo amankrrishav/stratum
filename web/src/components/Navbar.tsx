@@ -19,6 +19,7 @@ interface NavbarProps {
   onSelectView: (view: ViewTab) => void;
   onBackfill: () => void;
   onOpenSettings: () => void;
+  onRetryConnection?: () => void;
 }
 
 export function Navbar({
@@ -34,6 +35,7 @@ export function Navbar({
   onSelectView,
   onBackfill,
   onOpenSettings,
+  onRetryConnection,
 }: NavbarProps) {
   const [query, setQuery] = useState(symbol);
   const [open, setOpen] = useState(false);
@@ -109,10 +111,10 @@ export function Navbar({
         ? 'bg-red-500'
         : modeState === 'demo'
           ? 'bg-amber-500'
-          : 'bg-zinc-500';
+          : 'bg-amber-400 animate-pulse';
 
   return (
-    <header className="sticky top-0 z-40 flex h-12 items-center gap-3 border-b border-zinc-800 bg-zinc-950/95 px-4 backdrop-blur">
+    <header className="sticky top-0 z-40 flex h-12 items-center gap-2 sm:gap-3 border-b border-zinc-800 bg-zinc-950/95 px-3 sm:px-4 backdrop-blur overflow-x-auto">
       {/* Monochrome Brand */}
       <button
         type="button"
@@ -276,10 +278,22 @@ export function Navbar({
           <span>+5d</span>
         </button>
 
-        <div className="hidden md:flex items-center gap-1.5 px-2 text-[11px] font-medium text-zinc-400">
-          <span className={cn('h-1.5 w-1.5 rounded-full', dotClass)} />
-          <span className="font-mono">{modeLabel}</span>
-        </div>
+        {modeState === 'error' && onRetryConnection ? (
+          <button
+            type="button"
+            onClick={onRetryConnection}
+            title="Click to reconnect to API server"
+            className="inline-flex items-center gap-1.5 rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
+          >
+            <span className={cn('h-1.5 w-1.5 rounded-full', dotClass)} />
+            <span className="font-mono">{modeLabel}</span>
+          </button>
+        ) : (
+          <div className="flex items-center gap-1.5 px-1.5 text-[11px] font-medium text-zinc-400">
+            <span className={cn('h-1.5 w-1.5 rounded-full', dotClass)} />
+            <span className="hidden sm:inline font-mono">{modeLabel}</span>
+          </div>
+        )}
 
         <button
           type="button"

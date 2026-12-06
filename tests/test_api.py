@@ -228,5 +228,24 @@ def test_ticker_intel_endpoint(tmp_path: Path):
     assert "news" in body
 
 
+def test_cold_candles_seed_partial_failure_does_not_500(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    fetcher = app.state.fetcher
+    app.state.cache.upsert_daily_bars(
+        "NVDA",
+        [{"ts": 1700000000, "open": 100.0, "high": 102.0, "low": 99.0, "close": 101.0, "volume": 1_000_000.0}],
+    )
+    with patch.object(type(fetcher), "is_configured", new=property(lambda self: True)), patch.object(
+        fetcher, "fetch_intraday_bars", side_effect=RuntimeError("simulated timeout")
+    ), patch.object(fetcher, "needs_latest_day_refresh", return_value=False):
+        res = client.get("/api/candles", params={"symbol": "NVDA", "resolution": "1h"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["symbol"] == "NVDA"
+    assert "simulated timeout" in (body["warning"] or "")
+
+
+
 
 

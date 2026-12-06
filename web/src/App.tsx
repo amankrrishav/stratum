@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IS_REMOTE_API,
   fetchBucketDetail,
   fetchCandles,
   fetchDefaults,
   fetchMacro,
   fetchStatus,
   fetchTickerIntel,
+  isTransientError,
   triggerBackfill,
+  wakeBackend,
 } from './api';
 import { DualChartPane } from './components/DualChartPane';
 import { FlowGrid } from './components/FlowGrid';
@@ -59,7 +62,9 @@ export default function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
 
-  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const [bannerMsg, setBannerMsg] = useState<string | null>(
+    IS_REMOTE_API ? 'Connecting to Stratum API server…' : null
+  );
   const [statusInfo, setStatusInfo] = useState<StatusResponse | null>(null);
   const [statusNote, setStatusNote] = useState<{ text: string; tone: 'ok' | 'warn' | 'err' | 'muted' }>({
     text: 'Lee-Ready + EMO + BVC active (zero ML)',
@@ -70,6 +75,8 @@ export default function App() {
   const reqSeqRef = useRef(0);
   const intelSeqRef = useRef(0);
   const pollTimerRef = useRef<number | null>(null);
+  const bootAbortRef = useRef<AbortController | null>(null);
+  const userSelectedSymRef = useRef(false);
   const activeSymbolRef = useRef(symbol);
   activeSymbolRef.current = symbol;
 
@@ -297,9 +304,36 @@ export default function App() {
         }
       } catch (err) {
         if (reqId !== reqSeqRef.current) return;
+        const msg = (err as Error).message || 'Connection failed';
+        if (isTransientError(err)) {
+          setModeLabel('WAKING API');
+          setModeState('connecting');
+          setBannerMsg(`Backend waking or busy (${msg}) — retrying automatically…`);
+          setStatusNote({ text: `Reconnecting to API: ${msg}`, tone: 'warn' });
+          try {
+            await wakeBackend({
+              maxWaitMs: 90_000,
+              onProgress: (sec) => {
+                if (reqId === reqSeqRef.current) {
+                  setBannerMsg(`Waiting for API server recovery (${sec}s)…`);
+                }
+              },
+            });
+            if (reqId !== reqSeqRef.current) return;
+            void loadDataRef.current({ sym, res, cfg, quiet: false, autoFetch });
+            return;
+          } catch (wakeErr) {
+            if (reqId !== reqSeqRef.current) return;
+            setModeLabel('ERROR');
+            setModeState('error');
+            setStatusNote({ text: `Failed to load ${sym}: ${(wakeErr as Error).message}`, tone: 'err' });
+            setBannerMsg(`Server unreachable: ${(wakeErr as Error).message}`);
+            return;
+          }
+        }
         setModeLabel('ERROR');
         setModeState('error');
-        setStatusNote({ text: `Failed to load ${sym}: ${(err as Error).message}`, tone: 'err' });
+        setStatusNote({ text: `Failed to load ${sym}: ${msg}`, tone: 'err' });
         setBannerMsg(null);
       }
     },
@@ -312,6 +346,8 @@ export default function App() {
     (nextSym: string) => {
       const clean = nextSym.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
       if (!clean) return;
+      userSelectedSymRef.current = true;
+      bootAbortRef.current?.abort();
       setSymbol(clean);
       setIntel(null);
       setTickers((prev) => (prev.includes(clean) ? prev : [clean, ...prev.slice(0, 8)]));
@@ -346,46 +382,92 @@ export default function App() {
     [symbol, resolution, settings, schedulePoll]
   );
 
-  // Initial load + Macro polling
-  useEffect(() => {
-    let mounted = true;
-    const refreshMacro = async () => {
-      try {
-        const m = await fetchMacro();
-        if (!mounted) return;
-        setMacroItems(m.items || []);
-        setMacroSource(m.source || 'unavailable');
-      } catch {
-        if (mounted) setMacroSource('unavailable');
-      }
-    };
+  const refreshMacro = useCallback(async () => {
+    try {
+      const m = await fetchMacro();
+      setMacroItems(m.items || []);
+      setMacroSource(m.source || 'unavailable');
+    } catch {
+      setMacroSource('unavailable');
+    }
+  }, []);
 
-    void refreshMacro();
+  const connectAndHydrate = useCallback(async () => {
+    bootAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    bootAbortRef.current = ctrl;
+
+    setModeState('connecting');
+    setModeLabel(IS_REMOTE_API ? 'WAKING API' : 'CONNECTING');
+    setBannerMsg(
+      IS_REMOTE_API
+        ? 'Connecting to Stratum API server (Render free tier wakes in ~30–60s after sleep)…'
+        : 'Connecting to Stratum API…'
+    );
+    setStatusNote({ text: 'Establishing backend connection…', tone: 'muted' });
+
+    try {
+      await wakeBackend({
+        maxWaitMs: 120_000,
+        signal: ctrl.signal,
+        onProgress: (sec) => {
+          if (ctrl.signal.aborted) return;
+          setModeState('connecting');
+          setModeLabel('WAKING API');
+          setBannerMsg(
+            IS_REMOTE_API
+              ? `Waking Render backend server (${sec}s)… Cold start typically takes 30–60s`
+              : `Waiting for local API server (${sec}s)…`
+          );
+        },
+      });
+      if (ctrl.signal.aborted) return;
+
+      void refreshMacro();
+      let initSym = activeSymbolRef.current || 'NVDA';
+      try {
+        const defs = await fetchDefaults();
+        if (ctrl.signal.aborted) return;
+        if (Array.isArray(defs.tickers) && defs.tickers.length) {
+          setTickers(defs.tickers);
+          if (!userSelectedSymRef.current) {
+            initSym = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
+            setSymbol(initSym);
+          }
+        }
+      } catch {
+        // Proceed with fallback default watchlist if /api/defaults temporarily fails
+      }
+
+      if (!ctrl.signal.aborted) {
+        void loadDataRef.current({ sym: initSym, res: resolution, cfg: settings });
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      const msg = (err as Error).message || 'Backend unreachable';
+      setModeState('error');
+      setModeLabel('ERROR');
+      setBannerMsg(`Could not reach backend server: ${msg}`);
+      setStatusNote({ text: `Connection failed: ${msg}`, tone: 'err' });
+    }
+  }, [refreshMacro, resolution, settings]);
+
+  // Initial wake + Macro polling
+  useEffect(() => {
+    void connectAndHydrate();
+
     const macroId = window.setInterval(() => {
       if (!document.hidden) void refreshMacro();
     }, 60_000);
 
-    fetchDefaults()
-      .then((defs) => {
-        if (!mounted) return;
-        let initSym = 'NVDA';
-        if (Array.isArray(defs.tickers) && defs.tickers.length) {
-          setTickers(defs.tickers);
-          initSym = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
-          setSymbol(initSym);
-        }
-        void loadData({ sym: initSym, res: '1h', cfg: DEFAULT_SETTINGS });
-      })
-      .catch(() => {
-        if (mounted) void loadData({ sym: 'NVDA', res: '1h', cfg: DEFAULT_SETTINGS });
-      });
-
     const intelId = window.setInterval(() => {
-      if (!document.hidden) void loadIntel(activeSymbolRef.current);
+      if (!document.hidden && activeSymbolRef.current) {
+        void loadIntel(activeSymbolRef.current);
+      }
     }, 30_000);
 
     return () => {
-      mounted = false;
+      bootAbortRef.current?.abort();
       stopPolling();
       window.clearInterval(macroId);
       window.clearInterval(intelId);
@@ -427,6 +509,7 @@ export default function App() {
         onSelectView={setActiveView}
         onBackfill={() => void runBackfill(5)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onRetryConnection={() => void connectAndHydrate()}
       />
 
       <MacroStrip
@@ -437,8 +520,23 @@ export default function App() {
       />
 
       {bannerMsg && (
-        <div className="border-b border-zinc-800 bg-zinc-900/90 px-4 py-1.5 text-center font-mono text-[11px] text-amber-300">
-          {bannerMsg}
+        <div
+          className={
+            modeState === 'error'
+              ? 'flex flex-wrap items-center justify-center gap-3 border-b border-red-900/60 bg-red-950/30 px-4 py-1.5 text-center font-mono text-[11px] text-red-300'
+              : 'flex flex-wrap items-center justify-center gap-3 border-b border-zinc-800 bg-zinc-900/90 px-4 py-1.5 text-center font-mono text-[11px] text-amber-300'
+          }
+        >
+          <span>{bannerMsg}</span>
+          {modeState === 'error' && (
+            <button
+              type="button"
+              onClick={() => void connectAndHydrate()}
+              className="rounded border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-200 hover:bg-red-500/25"
+            >
+              Retry Connection
+            </button>
+          )}
         </div>
       )}
 
