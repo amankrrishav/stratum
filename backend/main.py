@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+import json
 from pathlib import Path
+import re
 import threading
 import time
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from backend.bucketer import (
     VALID_RESOLUTIONS,
@@ -33,6 +40,7 @@ from backend.config import DEFAULT_TICKERS, OFF_EXCHANGE_CODE, Settings, setting
 from backend.demo_data import generate_demo_bucket_detail, generate_demo_candles
 from backend.fetcher import AlpacaFetcher, ns_to_iso
 from backend.intelligence import IntelligenceService
+from backend.scanner import scan_finra_short_movers, scan_watchlist, resolve_scanner_symbols
 from backend.models import (
     BucketDetailOut,
     CandlesResponseOut,
@@ -46,16 +54,41 @@ from backend.models import (
 )
 
 
+class ScannerWarmIn(BaseModel):
+    symbols: Optional[list[str]] = None
+    days: int = Field(default=1, ge=1, le=5)
+    force: bool = False
+
+
+class CachePruneIn(BaseModel):
+    keep_days: int = Field(default=45, ge=7, le=365)
+    prune_quotes_days: int = Field(default=14, ge=3, le=180)
+
+
 def create_app(cfg: Optional[Settings] = None) -> FastAPI:
     active_cfg = cfg or settings
     cache = CacheStore(active_cfg.db_path)
     fetcher = AlpacaFetcher(active_cfg, cache)
     intel_service = IntelligenceService(cache, fetcher)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        intel_service.stop()
+        try:
+            cache.wal_checkpoint("TRUNCATE")
+        except Exception:
+            pass
+        cache.close()
+
+    stale_cadence_cache: OrderedDict[tuple, float] = OrderedDict()
+    stale_cadence_lock = threading.Lock()
+
     app = FastAPI(
         title="Stratum API",
         description="Stratum: Institutional dark pool flow & print detection engine by Askrovane Pvt Ltd.",
         version="1.0.0",
+        lifespan=lifespan,
     )
     app.state.settings = active_cfg
     app.state.cache = cache
@@ -395,9 +428,9 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             suppress_auction=suppress_auction,
         )
 
-        # Auto-enrich unresolved newest flagged buckets on first view if quotes weren't cached yet
+        # Auto-enrich unresolved newest flagged buckets only on interactive chart loads (skip on auto_fetch=false mini-charts/flags)
         flagged_tail = [c for c in candles if c.flagged and c.large_prints > 0][-3:]
-        if fetcher.is_configured and any(c.side in (None, "UNKNOWN") for c in flagged_tail):
+        if auto_fetch and fetcher.is_configured and any(c.side in (None, "UNKNOWN") for c in flagged_tail):
             used = _enrich_flagged_buckets(
                 sym,
                 resolution,
@@ -547,21 +580,53 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             cadence_start_ns, cadence_end_ns = cadence_window_bounds_ns(
                 resolution, lookback_days, start_ns, end_ns
             )
-            range_quotes = cache.get_quotes_range(sym, cadence_start_ns, cadence_end_ns)
-            range_prints = cache.get_oex_prints(
+            q_cnt, q_max_ts = cache.get_quotes_watermark(sym, cadence_start_ns, cadence_end_ns)
+            cadence_key = (
                 sym,
-                cadence_start_ns,
-                cadence_end_ns,
-                min_size=min_size,
-                min_notional=effective_notional,
-                size_mode=size_mode,
+                resolution,
+                lookback_days,
+                round(stale_ms, 1),
+                round(min_size, 1),
+                round(effective_notional, 1),
+                size_mode,
+                q_cnt,
+                q_max_ts,
             )
-            effective_stale_ms = resolve_effective_stale_ms(
-                range_quotes or quotes,
-                prints=range_prints or prints,
-                stale_ms=stale_ms,
-                auto_stale=True,
-            )
+            cached_stale = None
+            if q_cnt >= 9:
+                with stale_cadence_lock:
+                    cached_stale = stale_cadence_cache.get(cadence_key)
+                    if cached_stale is not None:
+                        stale_cadence_cache.move_to_end(cadence_key)
+
+            if cached_stale is not None:
+                effective_stale_ms = cached_stale
+            else:
+                range_quotes = cache.get_quotes_range(sym, cadence_start_ns, cadence_end_ns)
+                range_prints = (
+                    []
+                    if q_cnt >= 9
+                    else cache.get_oex_prints(
+                        sym,
+                        cadence_start_ns,
+                        cadence_end_ns,
+                        min_size=min_size,
+                        min_notional=effective_notional,
+                        size_mode=size_mode,
+                    )
+                )
+                effective_stale_ms = resolve_effective_stale_ms(
+                    range_quotes or quotes,
+                    prints=range_prints or prints,
+                    stale_ms=stale_ms,
+                    auto_stale=True,
+                    quotes_sorted=True,
+                )
+                if q_cnt >= 9:
+                    with stale_cadence_lock:
+                        if len(stale_cadence_cache) >= 256:
+                            stale_cadence_cache.popitem(last=False)
+                        stale_cadence_cache[cadence_key] = effective_stale_ms
 
         classified, clusters = classify_prints(
             prints,
@@ -569,6 +634,8 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             stale_ms=effective_stale_ms,
             cluster_window_sec=active_cfg.default_cluster_window_sec,
             exclude_retail_subpenny=exclude_retail_subpenny,
+            quotes_sorted=True,
+            trades_sorted=True,
         )
         agg = aggregate_bucket_classification(
             classified,
@@ -691,9 +758,7 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             message=msg,
         )
 
-    @app.get("/api/status", response_model=StatusOut)
-    def get_status(symbol: str = Query(default="NVDA", min_length=1, max_length=12)) -> StatusOut:
-        sym = symbol.upper().strip()
+    def _build_status_payload(sym: str) -> StatusOut:
         stats = cache.get_symbol_stats(sym)
         fetch_in_progress, fetch_message = fetcher.get_fetch_status(sym)
         return StatusOut(
@@ -711,6 +776,217 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
             api_calls_limit_rpm=active_cfg.rate_limit_rpm,
             fetch_in_progress=fetch_in_progress,
             fetch_message=fetch_message,
+        )
+
+    @app.get("/api/status", response_model=StatusOut)
+    def get_status(symbol: str = Query(default="NVDA", min_length=1, max_length=12)) -> StatusOut:
+        return _build_status_payload(symbol.upper().strip())
+
+    @app.get("/api/stream/status")
+    async def stream_status(
+        request: Request,
+        symbol: str = Query(default="NVDA", min_length=1, max_length=12),
+        once: bool = False,
+        max_events: int = Query(default=120, ge=1, le=600),
+    ) -> StreamingResponse:
+        """Server-Sent Events (SSE) live telemetry stream for symbol SIP hydration."""
+        sym = re.sub(r"[^A-Z0-9.\-]", "", symbol.upper().strip()) or "NVDA"
+
+        async def _event_gen():
+            yield "retry: 2500\n\n"
+            last_sig: Optional[tuple] = None
+            was_running = False
+            idle_polls = 0
+            sent = 0
+            loop = asyncio.get_running_loop()
+
+            while sent < max_events:
+                if await request.is_disconnected():
+                    break
+                st = await loop.run_in_executor(None, _build_status_payload, sym)
+                sig = (
+                    st.fetch_in_progress,
+                    st.fetch_message,
+                    st.oex_prints_count,
+                    st.quotes_count,
+                    st.minute_buckets_count,
+                    st.daily_bars_count,
+                )
+                if st.fetch_in_progress:
+                    was_running = True
+                    idle_polls = 0
+                else:
+                    idle_polls += 1
+
+                if sig != last_sig:
+                    last_sig = sig
+                    sent += 1
+                    is_err = bool(st.fetch_message and "error" in st.fetch_message.lower())
+                    ev_name = "error" if is_err else "status"
+                    yield f"event: {ev_name}\ndata: {st.model_dump_json()}\n\n"
+                    if is_err or once:
+                        break
+                else:
+                    yield ": keepalive\n\n"
+
+                if was_running and not st.fetch_in_progress:
+                    sent += 1
+                    yield f"event: complete\ndata: {st.model_dump_json()}\n\n"
+                    break
+
+                if not st.fetch_in_progress and idle_polls >= 2:
+                    sent += 1
+                    yield f"event: complete\ndata: {st.model_dump_json()}\n\n"
+                    break
+
+                await asyncio.sleep(0.85 if st.fetch_in_progress else 1.25)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/scanner")
+    def get_scanner(
+        mode: Literal["watchlist", "finra_movers"] = "watchlist",
+        symbols: Optional[str] = Query(default=None, max_length=240),
+        resolution: Literal["1m", "1h", "1d"] = "1h",
+        lookback_days: int = Query(default=20, ge=1, le=90),
+        z_threshold: float = Query(default=2.0, ge=0.5, le=5.0),
+        min_size: float = Query(default=10_000, ge=0, le=500_000),
+        min_notional: float = Query(default=200_000.0, ge=0, le=50_000_000),
+        size_mode: Literal["or", "and"] = "or",
+        stale_ms: float = Query(default=500.0, ge=50.0, le=10_000.0),
+        auto_stale: bool = True,
+        auto_adv: bool = True,
+        exclude_retail_subpenny: bool = True,
+        suppress_auction: bool = True,
+        sort_by: Literal["score", "z_score", "oex_pct", "notional", "short_pct", "net_delta"] = "score",
+        min_total_vol: float = Query(default=500_000.0, ge=0),
+        limit: int = Query(default=25, ge=1, le=60),
+        sync_finra: bool = True,
+    ) -> dict[str, Any]:
+        if mode == "finra_movers":
+            return scan_finra_short_movers(
+                cache,
+                min_total_vol=min_total_vol,
+                limit=limit,
+                sync_finra=sync_finra,
+            )
+        sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+        return scan_watchlist(
+            cache,
+            fetcher,
+            symbols=sym_list,
+            resolution=resolution,
+            lookback_days=lookback_days,
+            z_threshold=z_threshold,
+            min_size=min_size,
+            min_notional=min_notional,
+            size_mode=size_mode,
+            stale_ms=stale_ms,
+            auto_stale=auto_stale,
+            auto_adv=auto_adv,
+            exclude_retail_subpenny=exclude_retail_subpenny,
+            suppress_auction=suppress_auction,
+            sort_by=sort_by,
+            limit=limit,
+            sync_finra=sync_finra,
+        )
+
+    @app.post("/api/scanner/warm")
+    def warm_scanner(payload: ScannerWarmIn) -> dict[str, Any]:
+        target_syms = resolve_scanner_symbols(cache, payload.symbols, limit=25)
+        return fetcher.warm_symbols(
+            target_syms,
+            days=payload.days,
+            force=payload.force,
+            on_symbol_complete=_on_bg_complete,
+        )
+
+    @app.get("/api/stream/scanner")
+    async def stream_scanner(
+        request: Request,
+        symbols: Optional[str] = Query(default=None, max_length=240),
+        resolution: Literal["1m", "1h", "1d"] = "1h",
+        once: bool = False,
+        max_events: int = Query(default=60, ge=1, le=300),
+    ) -> StreamingResponse:
+        """SSE live progress stream while multi-ticker scanner hydrates background symbols."""
+        sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+
+        async def _scanner_gen():
+            yield "retry: 3000\n\n"
+            last_sig: Optional[tuple] = None
+            was_running = False
+            sent = 0
+            loop = asyncio.get_running_loop()
+
+            while sent < max_events:
+                if await request.is_disconnected():
+                    break
+                ws = fetcher.get_scanner_warm_status()
+                sig = (
+                    ws["running"],
+                    ws["current_symbol"],
+                    len(ws["completed_symbols"]),
+                    ws["remaining_count"],
+                )
+                if ws["running"]:
+                    was_running = True
+
+                if sig != last_sig:
+                    last_sig = sig
+                    snap = await loop.run_in_executor(
+                        None,
+                        lambda: scan_watchlist(
+                            cache,
+                            fetcher,
+                            symbols=sym_list,
+                            resolution=resolution,
+                            sync_finra=False,
+                        ),
+                    )
+                    sent += 1
+                    yield f"event: scanner\ndata: {json.dumps(snap)}\n\n"
+                    if once:
+                        break
+                else:
+                    yield ": keepalive\n\n"
+
+                if was_running and not ws["running"]:
+                    sent += 1
+                    yield f"event: complete\ndata: {json.dumps(ws)}\n\n"
+                    break
+                if not ws["running"] and sent >= 1:
+                    break
+
+                await asyncio.sleep(1.5)
+
+        return StreamingResponse(
+            _scanner_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/cache/stats")
+    def get_cache_stats() -> dict[str, Any]:
+        return cache.get_cache_health()
+
+    @app.post("/api/cache/prune")
+    def prune_cache(payload: CachePruneIn) -> dict[str, Any]:
+        return cache.prune_old_data(
+            keep_days=payload.keep_days,
+            prune_quotes_days=payload.prune_quotes_days,
         )
 
     frontend_dir = Path(__file__).resolve().parent.parent / "frontend"

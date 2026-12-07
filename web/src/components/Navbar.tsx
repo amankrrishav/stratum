@@ -41,6 +41,7 @@ export function Navbar({
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
+  const [navigatedDropdown, setNavigatedDropdown] = useState(false);
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -68,6 +69,7 @@ export function Navbar({
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
     return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
@@ -81,6 +83,7 @@ export function Navbar({
       const list = res.results || [];
       setResults(list);
       setActiveIdx(0);
+      setNavigatedDropdown(false);
       setOpen(list.length > 0);
     } catch {
       if (seq !== seqRef.current) return;
@@ -92,6 +95,7 @@ export function Navbar({
       }));
       setResults(fallback);
       setActiveIdx(0);
+      setNavigatedDropdown(false);
       setOpen(fallback.length > 0);
     }
   };
@@ -145,30 +149,35 @@ export function Navbar({
           aria-label="Search US-listed ticker or company"
           onFocus={() => {
             inputRef.current?.select();
+            setNavigatedDropdown(false);
             runSearch('');
           }}
           onChange={(e) => {
             const val = e.target.value;
             setQuery(val);
+            setNavigatedDropdown(false);
             if (timerRef.current) window.clearTimeout(timerRef.current);
             timerRef.current = window.setTimeout(() => runSearch(val), 110);
           }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' && open && results.length) {
               e.preventDefault();
+              setNavigatedDropdown(true);
               setActiveIdx((i) => (i + 1) % results.length);
             } else if (e.key === 'ArrowUp' && open && results.length) {
               e.preventDefault();
+              setNavigatedDropdown(true);
               setActiveIdx((i) => (i - 1 + results.length) % results.length);
             } else if (e.key === 'Enter') {
-              const picked = open && results[activeIdx] ? results[activeIdx] : null;
-              if (picked && query.trim().toUpperCase() !== picked.symbol) {
+              const picked = navigatedDropdown && open && results[activeIdx] ? results[activeIdx] : null;
+              if (picked) {
                 commitSymbol(picked.symbol);
               } else {
                 commitSymbol(query);
               }
             } else if (e.key === 'Escape') {
               setOpen(false);
+              setNavigatedDropdown(false);
               setQuery(symbol);
             }
           }}
@@ -230,6 +239,7 @@ export function Navbar({
           {(
             [
               ['terminal', 'Terminal'],
+              ['scanner', 'Scanner'],
               ['charts', 'Multi-Charts'],
               ['intelligence', 'Intelligence'],
             ] as Array<[ViewTab, string]>

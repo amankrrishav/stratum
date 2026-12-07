@@ -145,9 +145,7 @@ export function PrintInspector({
       ? fmtMoney(detail.total_notional)
       : bucket && bucket.notional > 0
         ? fmtMoney(bucket.notional)
-        : bucket
-          ? `$${bucket.close.toFixed(2)}`
-          : '—';
+        : '—';
 
   return (
     <aside

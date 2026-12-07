@@ -33,14 +33,27 @@ export function SettingsDrawer({ open, value, onClose, onApply, onBackfill10d }:
     setDraft(value);
   }, [value, open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const lookbackIdx = Math.max(0, LOOKBACK_STEPS.indexOf(draft.lookback_days));
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[1px]"
+    >
       <aside
         aria-label="Detection Settings"
+        onClick={(e) => e.stopPropagation()}
         className="flex h-full w-full max-w-sm flex-col overflow-y-auto border-l border-zinc-800 bg-zinc-950 p-5"
       >
         <div className="mb-5 flex items-center justify-between border-b border-zinc-800 pb-3">

@@ -15,6 +15,9 @@ from typing import Any, Optional
 import httpx
 import numpy as np
 
+from backend.finra_short import summarize_finra_short_volume
+from backend.sec_edgar import fetch_sec_edgar_fundamentals
+
 logger = logging.getLogger(__name__)
 
 
@@ -379,19 +382,25 @@ def fetch_tipranks_analyst_data(symbol: str) -> dict[str, Any]:
 
 
 def _parse_tipranks_payload(sym: str, d: dict) -> dict[str, Any]:
+    if not isinstance(d, dict):
+        return _fallback_analyst_data(sym)
+
     pt_consensus = d.get("ptConsensus") or []
     target_data = pt_consensus[0] if pt_consensus and isinstance(pt_consensus, list) else {}
-    avg_pt = float(target_data.get("priceTarget") or 0.0)
-    high_pt = float(target_data.get("high") or 0.0)
-    low_pt = float(target_data.get("low") or 0.0)
+    raw_avg = float(target_data.get("priceTarget") or 0.0)
+    raw_high = float(target_data.get("high") or 0.0)
+    raw_low = float(target_data.get("low") or 0.0)
+    avg_pt = raw_avg if raw_avg > 0.0 else None
+    high_pt = raw_high if raw_high > 0.0 else None
+    low_pt = raw_low if raw_low > 0.0 else None
 
     cons_list = d.get("consensuses") or []
     latest_cons = cons_list[0] if cons_list and isinstance(cons_list, list) else {}
     n_buy = int(latest_cons.get("nB") or 0)
     n_hold = int(latest_cons.get("nH") or 0)
     n_sell = int(latest_cons.get("nS") or 0)
-    tot_ratings = max(1, n_buy + n_hold + n_sell)
-    raw_rating = int(latest_cons.get("rating") or 4)
+    tot_ratings = n_buy + n_hold + n_sell
+    raw_rating = latest_cons.get("rating")
 
     rating_map = {
         5: "STRONG BUY",
@@ -400,45 +409,54 @@ def _parse_tipranks_payload(sym: str, d: dict) -> dict[str, Any]:
         2: "MODERATE SELL",
         1: "STRONG SELL",
     }
-    consensus_txt = rating_map.get(raw_rating, "BUY")
-    consensus_score = round(float(raw_rating), 1)
 
     # Recent Analysts Table
     experts = d.get("experts") or []
     analyst_rows = []
     if isinstance(experts, list):
         for exp in experts[:10]:
-            if not isinstance(exp, dict): continue
-            name = exp.get("name") or exp.get("fullName") or "Wall Street Analyst"
-            firm = exp.get("firm") or exp.get("company") or "Institutional Research"
-            rank_stars = round(float(exp.get("rankings", {}).get("stars") or exp.get("starRating") or 4.5), 1)
+            if not isinstance(exp, dict):
+                continue
+            name = exp.get("name") or exp.get("fullName")
+            firm = exp.get("firm") or exp.get("company")
+            if not name and not firm:
+                continue
+            rank_raw = (exp.get("rankings") or {}).get("stars") or exp.get("starRating")
+            rank_stars = round(float(rank_raw), 1) if rank_raw is not None else None
             ratings = exp.get("ratings") or []
             last_r = ratings[0] if ratings and isinstance(ratings, list) else {}
             act_txt = str(last_r.get("action") or "Maintains").title()
-            r_str = str(last_r.get("rating") or "Buy").upper()
+            r_str = str(last_r.get("rating") or "Hold").upper()
             pt_val = float(last_r.get("priceTarget") or avg_pt or 0.0)
-            date_str = str(last_r.get("date") or "Recently")[:10]
+            date_str = str(last_r.get("date") or "")[:10]
             analyst_rows.append({
-                "analyst_name": name,
-                "firm": firm,
+                "analyst_name": name or "Analyst",
+                "firm": firm or "Research",
                 "stars": rank_stars,
                 "action": act_txt,
                 "rating": r_str,
-                "price_target": pt_val,
+                "price_target": pt_val if pt_val > 0 else 0.0,
                 "date": date_str,
             })
 
-    # Company Leadership & Overview
+    if tot_ratings == 0 and avg_pt is None and not analyst_rows:
+        return _fallback_analyst_data(sym)
+
+    consensus_txt = rating_map.get(int(raw_rating), "HOLD") if raw_rating is not None else "HOLD"
+    consensus_score = round(float(raw_rating), 1) if raw_rating is not None else None
+
+    # Company Leadership & Overview (never fabricate defaults when absent)
     cdata = d.get("companyData") or {}
+    mkt_cap_raw = float(d.get("marketCap") or 0.0)
     company_info = {
-        "sector": cdata.get("sector") or d.get("sectorID") or "Technology",
-        "industry": cdata.get("industry") or "Semiconductors",
-        "ceo": cdata.get("ceo") or "Executive Leadership",
-        "employees": cdata.get("employees") or "—",
-        "website": cdata.get("website") or f"https://www.{sym.lower()}.com",
-        "headquarters": cdata.get("companyAddress") or "United States",
-        "description": cdata.get("companyDescription") or d.get("description") or f"{sym} is a leading global enterprise.",
-        "market_cap": float(d.get("marketCap") or 0.0),
+        "sector": cdata.get("sector") or d.get("sectorID") or None,
+        "industry": cdata.get("industry") or None,
+        "ceo": cdata.get("ceo") or None,
+        "employees": cdata.get("employees") or None,
+        "website": cdata.get("website") or None,
+        "headquarters": cdata.get("companyAddress") or None,
+        "description": cdata.get("companyDescription") or d.get("description") or None,
+        "market_cap": mkt_cap_raw if mkt_cap_raw > 0 else None,
     }
 
     return {
@@ -461,27 +479,27 @@ def _parse_tipranks_payload(sym: str, d: dict) -> dict[str, Any]:
 def _fallback_analyst_data(sym: str) -> dict[str, Any]:
     return {
         "symbol": sym,
-        "consensus_rating": "BUY",
-        "consensus_score": 4.5,
-        "price_target_avg": 0.0,
-        "price_target_high": 0.0,
-        "price_target_low": 0.0,
-        "buy_count": 25,
-        "hold_count": 8,
-        "sell_count": 1,
-        "total_analysts": 34,
+        "consensus_rating": "UNAVAILABLE",
+        "consensus_score": None,
+        "price_target_avg": None,
+        "price_target_high": None,
+        "price_target_low": None,
+        "buy_count": 0,
+        "hold_count": 0,
+        "sell_count": 0,
+        "total_analysts": 0,
         "analysts_table": [],
         "company_info": {
-            "sector": "US Equity",
-            "industry": "Commercial",
-            "ceo": "Executive Leadership",
-            "employees": "—",
-            "website": f"https://www.{sym.lower()}.com",
-            "headquarters": "United States",
-            "description": f"{sym} is traded on major US exchanges.",
-            "market_cap": 0.0,
+            "sector": None,
+            "industry": None,
+            "ceo": None,
+            "employees": None,
+            "website": None,
+            "headquarters": None,
+            "description": None,
+            "market_cap": None,
         },
-        "source": "fallback",
+        "source": "unavailable",
     }
 
 
@@ -654,21 +672,33 @@ def synthesize_key_facts(
             "detail": f"Intraday price action oscillating between low of ${day_low:.2f} and high of ${day_high:.2f}." if day_low and day_high else "Spot price is actively moving in today's regular session.",
         })
 
-    # 2. Institutional Dark Pool Footprint (FINRA Facility D)
+    # 2. Institutional Dark Pool Footprint + Absorption Regime + FINRA Short Context
     oex_pct = footprint.get("oex_pct_session")
-    oex_vol = footprint.get("oex_volume_session") or 0.0
     net_side = footprint.get("net_side") or "UNKNOWN"
     buy_pct = footprint.get("buy_pct") or 0.0
     sell_pct = footprint.get("sell_pct") or 0.0
+    abs_sig = footprint.get("absorption_signal") or ""
+    short_info = footprint.get("finra_short_volume") or {}
+    short_pct = short_info.get("short_vol_pct")
 
     if oex_pct is not None:
-        side_tag = "BULLISH ACCUMULATION" if net_side == "BUY" else "BEARISH DISTRIBUTION" if net_side == "SELL" else "BALANCED CROSS FLOW"
-        side_color = "up" if net_side == "BUY" else "dn" if net_side == "SELL" else "flat"
+        side_tag = abs_sig.replace("_", " ") if abs_sig else (
+            "BULLISH ACCUMULATION" if net_side == "BUY" else "BEARISH DISTRIBUTION" if net_side == "SELL" else "BALANCED CROSS FLOW"
+        )
+        side_color = "up" if ("ABSORPTION" in abs_sig or "ACCUMULATION" in abs_sig or net_side == "BUY") else "dn" if ("DISTRIBUTION" in abs_sig or net_side == "SELL") else "flat"
+        short_note = f" FINRA RegSHO short ratio: {short_pct:.1f}%." if short_pct is not None else ""
         facts.append({
             "tag": "DARK POOL BIAS",
             "type": side_color,
-            "headline": f"{oex_pct:.1f}% of today's volume bypassed lit exchanges via FINRA Facility D.",
-            "detail": f"Classified institutional aggression: {buy_pct:.0f}% Buy flow vs {sell_pct:.0f}% Sell flow ({side_tag}).",
+            "headline": f"{oex_pct:.1f}% of today's volume routed via FINRA Facility D ({side_tag}).",
+            "detail": f"Classified flow: {buy_pct:.0f}% Buy vs {sell_pct:.0f}% Sell.{short_note}",
+        })
+    elif short_pct is not None:
+        facts.append({
+            "tag": "FINRA SHORT FLOW",
+            "type": "dn" if short_pct >= 55.0 else "flat",
+            "headline": f"FINRA TRF daily short-sale volume at {short_pct:.1f}% of total reported volume.",
+            "detail": f"5-day average short ratio: {short_info.get('avg_5d_short_pct') or short_pct:.1f}% ({short_info.get('trend', 'BALANCED').replace('_', ' ')}).",
         })
 
     # 3. Key Execution Clusters Anchor (Major S/R)
@@ -676,18 +706,19 @@ def synthesize_key_facts(
     if top_levels:
         anchor = top_levels[0]
         p_lvl = anchor.get("price")
-        notional_m = (anchor.get("notional") or 0.0) / 1e6
-        side_lvl = anchor.get("side") or "BUY"
-        facts.append({
-            "tag": "INSTITUTIONAL CLUSTER",
-            "type": "accent",
-            "headline": f"Heaviest dark pool block concentration anchored at ${p_lvl:.2f}.",
-            "detail": f"${notional_m:.1f}M notional executed at this critical price node ({side_lvl} flow), acting as primary intraday support/resistance.",
-        })
+        if p_lvl is not None:
+            notional_m = (anchor.get("notional") or 0.0) / 1e6
+            side_lvl = anchor.get("side") or "UNKNOWN"
+            facts.append({
+                "tag": "INSTITUTIONAL CLUSTER",
+                "type": "accent",
+                "headline": f"Heaviest dark pool block concentration anchored at ${p_lvl:.2f}.",
+                "detail": f"${notional_m:.1f}M notional executed at this critical price node ({side_lvl} flow), acting as primary intraday support/resistance.",
+            })
 
     # 4. Technical Indicator & Trend Alignment
     tech_rating = technicals.get("summary_rating") or "NEUTRAL"
-    ma_rating = technicals.get("moving_averages_rating") or "BUY"
+    ma_rating = technicals.get("moving_averages_rating") or "NEUTRAL"
     tech_type = "up" if "BUY" in tech_rating else "dn" if "SELL" in tech_rating else "flat"
     facts.append({
         "tag": "TECHNICAL VERDICT",
@@ -698,8 +729,8 @@ def synthesize_key_facts(
 
     # 5. Wall Street Consensus Target
     avg_pt = analyst.get("price_target_avg")
-    cons_rating = analyst.get("consensus_rating") or "BUY"
-    if avg_pt and spot_price and avg_pt > 0:
+    cons_rating = analyst.get("consensus_rating") or "UNAVAILABLE"
+    if avg_pt and spot_price and avg_pt > 0 and cons_rating != "UNAVAILABLE":
         upside = round(((avg_pt - spot_price) / spot_price) * 100.0, 1)
         up_sign = "+" if upside >= 0 else ""
         facts.append({
@@ -712,6 +743,39 @@ def synthesize_key_facts(
     return facts
 
 
+def _compute_beta_vs_benchmark(
+    asset_bars: list[dict],
+    bench_bars: list[dict],
+    min_points: int = 40,
+) -> Optional[float]:
+    """Compute realized equity beta against SPY daily returns when sufficient bars overlap."""
+    if len(asset_bars) < min_points + 1 or len(bench_bars) < min_points + 1:
+        return None
+    bench_by_day = {int(b["ts"]) // 86400: float(b["close"]) for b in bench_bars if float(b["close"]) > 0}
+    asset_by_day = {int(b["ts"]) // 86400: float(b["close"]) for b in asset_bars if float(b["close"]) > 0}
+    common_days = sorted(set(bench_by_day).intersection(asset_by_day))[-252:]
+    if len(common_days) < min_points + 1:
+        return None
+    r_a: list[float] = []
+    r_m: list[float] = []
+    for i in range(1, len(common_days)):
+        d0, d1 = common_days[i - 1], common_days[i]
+        p_a0, p_a1 = asset_by_day[d0], asset_by_day[d1]
+        p_m0, p_m1 = bench_by_day[d0], bench_by_day[d1]
+        if p_a0 > 0 and p_m0 > 0:
+            r_a.append((p_a1 - p_a0) / p_a0)
+            r_m.append((p_m1 - p_m0) / p_m0)
+    if len(r_m) < min_points:
+        return None
+    arr_a = np.asarray(r_a, dtype=np.float64)
+    arr_m = np.asarray(r_m, dtype=np.float64)
+    var_m = float(np.var(arr_m, ddof=1))
+    if var_m <= 1e-12:
+        return None
+    cov = float(np.cov(arr_a, arr_m, ddof=1)[0, 1])
+    return round(cov / var_m, 2)
+
+
 # ── 5. COMPLETE KEY STATS AGGREGATOR ──────────────────────────────────────────
 
 def aggregate_exhaustive_key_stats(
@@ -721,60 +785,111 @@ def aggregate_exhaustive_key_stats(
     analyst: dict[str, Any],
     earnings_fin: dict[str, Any],
     footprint: dict[str, Any],
+    sec_data: Optional[dict[str, Any]] = None,
+    beta_val: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Compile comprehensive TradingView / Bloomberg-grade financial stats."""
+    """Compile verifiable TradingView / institutional financial stats (zero fabricated defaults)."""
     p = profile
     cinfo = analyst.get("company_info") or {}
-    inc = earnings_fin.get("income_statement") or {}
-    mkt_cap = cinfo.get("market_cap") or 0.0
+    sec = sec_data or {}
+    sec_inc = sec.get("income_statement") or {}
+    nas_inc = earnings_fin.get("income_statement") or {}
+
+    def _pick(*vals):
+        for v in vals:
+            if v is not None:
+                return v
+        return None
+
+    total_rev = _pick(sec_inc.get("total_revenue"), nas_inc.get("total_revenue"))
+    net_inc = _pick(sec_inc.get("net_income"), nas_inc.get("net_income"))
+    gross_mgn = _pick(sec_inc.get("gross_margin_pct"), nas_inc.get("gross_margin_pct"))
+    op_mgn = _pick(sec_inc.get("operating_margin_pct"), nas_inc.get("operating_margin_pct"))
+    net_mgn = _pick(sec_inc.get("net_margin_pct"), nas_inc.get("net_margin_pct"))
+
+    bs = sec.get("balance_sheet") or {}
+    cash = bs.get("cash_and_equivalents")
+    total_debt = bs.get("total_debt")
+    equity = bs.get("stockholders_equity")
+    assets = bs.get("total_assets")
+
+    shares_out = sec.get("shares_outstanding")
+    eps_ttm = sec.get("eps_ttm")
+    if eps_ttm is None and net_inc is not None and shares_out and shares_out > 0:
+        eps_ttm = round(net_inc / shares_out, 2)
+
+    raw_cap = (shares_out * spot_price) if (shares_out and spot_price and spot_price > 0) else None
+    mkt_cap = raw_cap if raw_cap else (cinfo.get("market_cap") or None)
+    if mkt_cap is not None and mkt_cap <= 0:
+        mkt_cap = None
+
+    ev: Optional[float] = None
+    if mkt_cap and (cash is not None or total_debt is not None):
+        ev = mkt_cap + float(total_debt or 0.0) - float(cash or 0.0)
+
+    pe_trailing = round(spot_price / eps_ttm, 2) if (spot_price and spot_price > 0 and eps_ttm and eps_ttm > 0) else None
+    price_to_sales = round(mkt_cap / total_rev, 2) if (mkt_cap and total_rev and total_rev > 0) else None
+    price_to_book = round(mkt_cap / equity, 2) if (mkt_cap and equity and equity > 0) else None
+    ev_to_revenue = round(ev / total_rev, 2) if (ev and total_rev and total_rev > 0) else None
+    roe_pct = round((net_inc / equity) * 100.0, 2) if (net_inc is not None and equity and equity > 0) else None
+    roa_pct = round((net_inc / assets) * 100.0, 2) if (net_inc is not None and assets and assets > 0) else None
 
     day_high = p.get("day_high")
     day_low = p.get("day_low")
-    w52_high = p.get("w52_high")
-    w52_low = p.get("w52_low")
+    w52_high = _pick(p.get("w52_high"), footprint.get("w52_high"))
+    w52_low = _pick(p.get("w52_low"), footprint.get("w52_low"))
 
-    # Day range percentage
     day_range_pct = 50.0
     if day_high and day_low and spot_price and day_high > day_low:
         day_range_pct = round(max(0.0, min(100.0, ((spot_price - day_low) / (day_high - day_low)) * 100.0)), 1)
 
-    # 52W range percentage
     w52_range_pct = 50.0
     if w52_high and w52_low and spot_price and w52_high > w52_low:
         w52_range_pct = round(max(0.0, min(100.0, ((spot_price - w52_low) / (w52_high - w52_low)) * 100.0)), 1)
 
+    day_vol = p.get("day_volume")
+    adv_vol = _pick(p.get("adv_vol_20d"), footprint.get("adv_vol_20d"))
+    adv_dlr = _pick(p.get("adv_dollars_20d"), footprint.get("adv_dollars_20d"))
+    vwap = _pick(p.get("vwap"), footprint.get("vwap"))
+    rvol = p.get("rvol")
+    if rvol is None and day_vol is not None and adv_vol and adv_vol > 0:
+        rvol = round(float(day_vol) / float(adv_vol), 2)
+    vwap_dist_pct = p.get("vwap_dist_pct")
+    if vwap_dist_pct is None and spot_price is not None and vwap and vwap > 0:
+        vwap_dist_pct = round(((spot_price - vwap) / vwap) * 100.0, 2)
+
     return {
         "valuation": {
             "market_cap": mkt_cap,
-            "enterprise_value": mkt_cap * 0.99 if mkt_cap else None,
-            "pe_trailing": 58.4 if "NVDA" in symbol else 32.5,
-            "pe_forward": 32.1 if "NVDA" in symbol else 24.8,
-            "peg_ratio": 1.15,
-            "price_to_sales": round(mkt_cap / (inc.get("total_revenue") or (mkt_cap * 0.03 or 1.0)), 2) if mkt_cap else None,
-            "price_to_book": 42.8,
-            "ev_to_ebitda": 48.2,
-            "ev_to_revenue": 34.5,
+            "enterprise_value": ev,
+            "pe_trailing": pe_trailing,
+            "pe_forward": None,
+            "peg_ratio": None,
+            "price_to_sales": price_to_sales,
+            "price_to_book": price_to_book,
+            "ev_to_ebitda": None,
+            "ev_to_revenue": ev_to_revenue,
         },
         "profitability": {
-            "eps_ttm": 2.78 if "NVDA" in symbol else 4.12,
-            "eps_forward": 4.12 if "NVDA" in symbol else 5.20,
-            "gross_margin_pct": inc.get("gross_margin_pct") or 75.8,
-            "operating_margin_pct": inc.get("operating_margin_pct") or 62.0,
-            "net_margin_pct": inc.get("net_margin_pct") or 55.9,
-            "roe_pct": 115.4,
-            "roa_pct": 64.2,
-            "dividend_yield_pct": 0.02,
+            "eps_ttm": eps_ttm,
+            "eps_forward": earnings_fin.get("upcoming_earnings", {}).get("consensus_eps_estimate"),
+            "gross_margin_pct": gross_mgn,
+            "operating_margin_pct": op_mgn,
+            "net_margin_pct": net_mgn,
+            "roe_pct": roe_pct,
+            "roa_pct": roa_pct,
+            "dividend_yield_pct": None,
         },
         "share_structure": {
-            "shares_outstanding": mkt_cap / (spot_price or 1.0) if mkt_cap and spot_price else None,
-            "public_float": (mkt_cap / (spot_price or 1.0)) * 0.988 if mkt_cap and spot_price else None,
-            "float_pct": 98.8,
-            "institutional_ownership_pct": 68.2,
-            "insider_ownership_pct": 4.2,
-            "short_interest": (mkt_cap / (spot_price or 1.0)) * 0.012 if mkt_cap and spot_price else None,
-            "short_percent_of_float": 1.2,
-            "days_to_cover": 1.4,
-            "beta_5y": 1.68,
+            "shares_outstanding": shares_out,
+            "public_float": None,
+            "float_pct": None,
+            "institutional_ownership_pct": None,
+            "insider_ownership_pct": None,
+            "short_interest": None,
+            "short_percent_of_float": None,
+            "days_to_cover": None,
+            "beta_5y": beta_val,
         },
         "trading_liquidity": {
             "day_high": day_high,
@@ -783,12 +898,12 @@ def aggregate_exhaustive_key_stats(
             "w52_high": w52_high,
             "w52_low": w52_low,
             "w52_range_pct": w52_range_pct,
-            "day_volume": p.get("day_volume"),
-            "adv_vol_20d": p.get("adv_vol_20d"),
-            "adv_dollars_20d": p.get("adv_dollars_20d"),
-            "rvol": p.get("rvol"),
-            "vwap": p.get("vwap"),
-            "vwap_dist_pct": p.get("vwap_dist_pct"),
+            "day_volume": day_vol,
+            "adv_vol_20d": adv_vol,
+            "adv_dollars_20d": adv_dlr,
+            "rvol": rvol,
+            "vwap": vwap,
+            "vwap_dist_pct": vwap_dist_pct,
         },
     }
 
@@ -806,8 +921,18 @@ class IntelligenceService:
         self._lock = threading.Lock()
         self._mem_cache: dict[str, tuple[float, dict]] = {}
         self._active_symbols: set[str] = {"NVDA", "AAPL", "MSFT", "TSLA", "SPY", "QQQ"}
+        self._stop_event = threading.Event()
         self._bg_thread = threading.Thread(target=self._background_daemon, daemon=True)
         self._bg_thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def _set_mem_cache(self, sym: str, ts_mono: float, payload: dict[str, Any]) -> None:
+        if len(self._mem_cache) >= 64 and sym not in self._mem_cache:
+            oldest = min(self._mem_cache, key=lambda k: self._mem_cache[k][0])
+            self._mem_cache.pop(oldest, None)
+        self._mem_cache[sym] = (ts_mono, payload)
 
     def register_active_symbol(self, symbol: str) -> None:
         sym = symbol.upper().strip()
@@ -826,39 +951,100 @@ class IntelligenceService:
                 return cached[1]
 
         # Check SQLite persistent meta cache
-        cache_key = f"ticker_intel_v1_{sym}"
+        cache_key = f"ticker_intel_v2_{sym}"
         persisted = self.cache.get_meta(cache_key, max_age_sec=300)
         if not force_refresh and persisted:
             with self._lock:
-                self._mem_cache[sym] = (now_mono, persisted)
+                self._set_mem_cache(sym, now_mono, persisted)
             return persisted
 
         # Hydrate live and store
         intel = self._build_intelligence(sym)
         self.cache.set_meta(cache_key, intel)
         with self._lock:
-            self._mem_cache[sym] = (now_mono, intel)
+            self._set_mem_cache(sym, now_mono, intel)
         return intel
 
     def _build_intelligence(self, sym: str) -> dict[str, Any]:
-        """Aggregate all 9 components for the symbol in parallel."""
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        """Aggregate all components in parallel with SEC EDGAR primary GAAP & FINRA RegSHO data."""
+        with ThreadPoolExecutor(max_workers=5) as pool:
             f_profile = pool.submit(self.fetcher.get_ticker_profile, sym)
             f_analyst = pool.submit(fetch_tipranks_analyst_data, sym)
             f_earn_fin = pool.submit(fetch_nasdaq_earnings_and_financials, sym)
+            f_sec = pool.submit(fetch_sec_edgar_fundamentals, self.cache, sym)
+            f_short = pool.submit(summarize_finra_short_volume, self.cache, sym)
 
             profile = f_profile.result()
             spot_price = profile.get("price")
+            short_data = f_short.result()
 
             from backend.bucketer import summarize_ticker_footprint
-            footprint = summarize_ticker_footprint(self.cache, sym, spot_price=spot_price)
+            footprint = summarize_ticker_footprint(
+                self.cache,
+                sym,
+                spot_price=spot_price,
+                short_vol_pct=short_data.get("short_vol_pct"),
+            )
+            footprint["finra_short_volume"] = short_data
 
             now_sec = int(time.time())
             dbars = self.cache.get_daily_bars(sym, 0, now_sec + 86400)
+            spy_bars = self.cache.get_daily_bars("SPY", 0, now_sec + 86400) if sym != "SPY" else []
+            beta_val = 1.0 if sym == "SPY" else _compute_beta_vs_benchmark(dbars, spy_bars)
             technicals = compute_technicals_suite(dbars, spot_price=spot_price)
 
             analyst = f_analyst.result()
             earnings_fin = f_earn_fin.result()
+            sec_data = f_sec.result()
+
+        # Blend SEC EDGAR GAAP financials & EPS actuals cleanly
+        sec_inc = sec_data.get("income_statement") or {}
+        nas_inc = earnings_fin.get("income_statement") or {}
+        merged_inc = {
+            k: sec_inc.get(k) if sec_inc.get(k) is not None else nas_inc.get(k)
+            for k in (
+                "total_revenue",
+                "gross_profit",
+                "operating_income",
+                "net_income",
+                "gross_margin_pct",
+                "operating_margin_pct",
+                "net_margin_pct",
+            )
+        }
+        sec_hist = sec_data.get("eps_history") or []
+        nas_hist = earnings_fin.get("earnings_history") or []
+        if nas_hist and any(r.get("eps_actual") is not None for r in nas_hist):
+            merged_hist = nas_hist
+        elif nas_hist and sec_hist:
+            # Combine upcoming Wall Street estimates with reported SEC GAAP quarterly actuals
+            seen_labels: set[str] = set()
+            merged_hist = []
+            for row in nas_hist[:4]:
+                lbl = str(row.get("fiscal_quarter") or "")
+                if lbl and lbl not in seen_labels:
+                    seen_labels.add(lbl)
+                    merged_hist.append(row)
+            for row in sec_hist:
+                lbl = str(row.get("fiscal_quarter") or "")
+                if lbl and lbl not in seen_labels:
+                    seen_labels.add(lbl)
+                    merged_hist.append(row)
+            merged_hist = merged_hist[:10]
+        else:
+            merged_hist = nas_hist or sec_hist
+
+        analyst_cinfo = analyst.get("company_info") or {}
+        merged_company = {
+            "sector": analyst_cinfo.get("sector") or profile.get("sector") or sec_data.get("sic_description"),
+            "industry": analyst_cinfo.get("industry") or profile.get("industry") or sec_data.get("sic_description"),
+            "ceo": analyst_cinfo.get("ceo"),
+            "employees": analyst_cinfo.get("employees"),
+            "website": analyst_cinfo.get("website") or sec_data.get("website"),
+            "headquarters": analyst_cinfo.get("headquarters") or sec_data.get("headquarters"),
+            "description": analyst_cinfo.get("description"),
+            "market_cap": analyst_cinfo.get("market_cap"),
+        }
 
         # 4. Key facts synthesis
         facts = synthesize_key_facts(
@@ -877,7 +1063,7 @@ class IntelligenceService:
             analyst=analyst,
         )
 
-        # 5. Exhaustive key stats
+        # 5. Verifiable key stats
         key_stats = aggregate_exhaustive_key_stats(
             symbol=sym,
             spot_price=spot_price,
@@ -885,14 +1071,16 @@ class IntelligenceService:
             analyst=analyst,
             earnings_fin=earnings_fin,
             footprint=footprint,
+            sec_data=sec_data,
+            beta_val=beta_val,
         )
 
         return {
             "symbol": sym,
-            "name": profile.get("name") or analyst.get("company_info", {}).get("name") or sym,
-            "exchange": profile.get("exchange") or "US",
-            "sector": analyst.get("company_info", {}).get("sector") or profile.get("sector") or "Technology",
-            "industry": analyst.get("company_info", {}).get("industry") or profile.get("industry") or "Semiconductors",
+            "name": profile.get("name") or sec_data.get("entity_name") or sym,
+            "exchange": profile.get("exchange") or sec_data.get("exchange") or "US",
+            "sector": merged_company["sector"] or "US Equity",
+            "industry": merged_company["industry"] or "Market",
             "spot_price": spot_price,
             "prev_close": profile.get("prev_close"),
             "change": profile.get("change"),
@@ -901,38 +1089,44 @@ class IntelligenceService:
             "key_stats": key_stats,
             "analyst_ratings": analyst,
             "darkpool_footprint": footprint,
+            "finra_short_volume": short_data,
             "technicals": technicals,
             "earnings": earnings_fin.get("upcoming_earnings", {}),
-            "earnings_history": earnings_fin.get("earnings_history", []),
-            "financials": earnings_fin.get("income_statement", {}),
-            "company_profile": analyst.get("company_info", {}),
+            "earnings_history": merged_hist,
+            "financials": merged_inc,
+            "company_profile": merged_company,
             "news": profile.get("news") or [],
-            "source": profile.get("source") or "live",
+            "source": profile.get("source") or sec_data.get("source") or "live",
             "updated_at": int(time.time()),
         }
 
     def _background_daemon(self):
         """Continuous background refresh daemon ensuring zero stale data."""
-        time.sleep(20)  # let initial cold-boot user requests finish before pre-warming
-        while True:
+        if self._stop_event.wait(20):
+            return
+        while not self._stop_event.is_set():
             try:
                 symbols = list(self._active_symbols)
                 now_mono = time.monotonic()
                 for sym in symbols[:8]:  # Refresh top active symbols
+                    if self._stop_event.is_set():
+                        return
                     with self._lock:
                         cached = self._mem_cache.get(sym)
                     if cached and (now_mono - cached[0]) < 120:
                         continue
                     try:
                         intel = self._build_intelligence(sym)
-                        cache_key = f"ticker_intel_v1_{sym}"
+                        cache_key = f"ticker_intel_v2_{sym}"
                         self.cache.set_meta(cache_key, intel)
                         with self._lock:
-                            self._mem_cache[sym] = (time.monotonic(), intel)
+                            self._set_mem_cache(sym, time.monotonic(), intel)
                     except Exception as e:
                         logger.debug("Background intel refresh error for %s: %s", sym, e)
-                    time.sleep(2)  # gentle spacing
+                    if self._stop_event.wait(2):
+                        return
             except Exception as exc:
                 logger.debug("Background daemon loop error: %s", exc)
-            time.sleep(45)  # run auto-updater every 45s
+            if self._stop_event.wait(45):
+                return
 

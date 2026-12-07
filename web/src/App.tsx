@@ -8,6 +8,7 @@ import {
   fetchStatus,
   fetchTickerIntel,
   isTransientError,
+  subscribeStatusStream,
   triggerBackfill,
   wakeBackend,
 } from './api';
@@ -18,6 +19,7 @@ import { MacroStrip } from './components/MacroStrip';
 import { MultiChartsGrid } from './components/MultiChartsGrid';
 import { Navbar } from './components/Navbar';
 import { PrintInspector } from './components/PrintInspector';
+import { ScannerView } from './components/ScannerView';
 import { DEFAULT_SETTINGS, SettingsDrawer } from './components/SettingsDrawer';
 import { deriveDarkPoolLevels } from './lib/format';
 import type {
@@ -74,7 +76,9 @@ export default function App() {
 
   const reqSeqRef = useRef(0);
   const intelSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
   const pollTimerRef = useRef<number | null>(null);
+  const sseCleanupRef = useRef<(() => void) | null>(null);
   const bootAbortRef = useRef<AbortController | null>(null);
   const userSelectedSymRef = useRef(false);
   const activeSymbolRef = useRef(symbol);
@@ -85,6 +89,10 @@ export default function App() {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    if (sseCleanupRef.current) {
+      sseCleanupRef.current();
+      sseCleanupRef.current = null;
+    }
   }, []);
 
   const loadIntel = useCallback(async (sym: string) => {
@@ -92,7 +100,14 @@ export default function App() {
     try {
       const data = await fetchTickerIntel(sym);
       if (seq !== intelSeqRef.current) return;
-      setIntel(data);
+      setIntel((prev) =>
+        prev &&
+        prev.symbol === data.symbol &&
+        prev.updated_at === data.updated_at &&
+        prev.spot_price === data.spot_price
+          ? prev
+          : data
+      );
     } catch {
       // Optional enrichment; chart & flow remain fully operational
     }
@@ -103,6 +118,7 @@ export default function App() {
       const sym = symOverride ?? symbol;
       const res = resOverride ?? resolution;
       const cfg = cfgOverride ?? settings;
+      const detailSeq = ++detailSeqRef.current;
       setSelectedBucket(bucket);
       setInspectorCollapsed(false);
       setDetailLoading(true);
@@ -120,14 +136,18 @@ export default function App() {
           close: bucket.close,
           ...cfg,
         });
-        if (activeSymbolRef.current !== sym) return;
+        if (detailSeq !== detailSeqRef.current || activeSymbolRef.current !== sym) return;
         setBucketDetail(det);
         const st = await fetchStatus(sym);
-        if (activeSymbolRef.current === sym) setStatusInfo(st);
+        if (detailSeq === detailSeqRef.current && activeSymbolRef.current === sym) setStatusInfo(st);
       } catch (err) {
-        setStatusNote({ text: `Bucket detail error: ${(err as Error).message}`, tone: 'err' });
+        if (detailSeq === detailSeqRef.current) {
+          setStatusNote({ text: `Bucket detail error: ${(err as Error).message}`, tone: 'err' });
+        }
       } finally {
-        setDetailLoading(false);
+        if (detailSeq === detailSeqRef.current) {
+          setDetailLoading(false);
+        }
       }
     },
     [symbol, resolution, settings]
@@ -192,7 +212,13 @@ export default function App() {
             return;
           }
 
-          if (st.mode === 'live_delayed_sip' && st.oex_prints_count === 0 && !recoveryAttempted && elapsedMs >= 2000) {
+          if (
+            st.mode === 'live_delayed_sip' &&
+            st.oex_prints_count === 0 &&
+            !st.last_fetched_at &&
+            !recoveryAttempted &&
+            elapsedMs >= 2000
+          ) {
             recoveryAttempted = true;
             setBannerMsg(`Auto-checker (${elapsedSec}s): dark pool trades missing — triggering recovery fetch…`);
             try {
@@ -222,7 +248,52 @@ export default function App() {
         }
       };
 
-      pollTimerRef.current = window.setTimeout(tick, DP_POLL_MS);
+      const startHttpFallback = () => {
+        if (activeSymbolRef.current !== targetSym) return;
+        pollTimerRef.current = window.setTimeout(tick, DP_POLL_MS);
+      };
+
+      let sseUpdates = 0;
+      sseCleanupRef.current = subscribeStatusStream(targetSym, {
+        onStatus: (st) => {
+          if (activeSymbolRef.current !== targetSym) return;
+          sseUpdates += 1;
+          setStatusInfo(st);
+          const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+          if (st.fetch_in_progress) {
+            setBannerMsg(
+              elapsedSec >= DP_OPTIMAL_TIMEOUT_MS / 1000
+                ? `${st.fetch_message || `Streaming ${targetSym} SIP trades…`} (${elapsedSec}s)`
+                : st.fetch_message || `Streaming ${targetSym} SIP trades…`
+            );
+            if (sseUpdates % 2 === 0) {
+              void loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false });
+            }
+          }
+        },
+        onComplete: async (st) => {
+          if (activeSymbolRef.current !== targetSym) return;
+          sseCleanupRef.current = null;
+          setStatusInfo(st);
+          await loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false });
+          if (activeSymbolRef.current !== targetSym) return;
+          if (st.fetch_message && st.fetch_message.toLowerCase().includes('error')) {
+            setBannerMsg(null);
+            setStatusNote({ text: st.fetch_message, tone: 'err' });
+            return;
+          }
+          if (st.mode === 'live_delayed_sip' && st.oex_prints_count === 0 && !st.last_fetched_at) {
+            // Let watchdog tick inspect missing prints cleanly on unseeded tickers
+            startHttpFallback();
+            return;
+          }
+          setBannerMsg(null);
+        },
+        onError: () => {
+          sseCleanupRef.current = null;
+          startHttpFallback();
+        },
+      });
     },
     [stopPolling]
   );
@@ -348,8 +419,13 @@ export default function App() {
       if (!clean) return;
       userSelectedSymRef.current = true;
       bootAbortRef.current?.abort();
+      detailSeqRef.current += 1;
       setSymbol(clean);
+      setCandles([]);
       setIntel(null);
+      setSelectedBucket(null);
+      setBucketDetail(null);
+      setDetailLoading(false);
       setTickers((prev) => (prev.includes(clean) ? prev : [clean, ...prev.slice(0, 8)]));
       void loadData({ sym: clean, res: resolution, cfg: settings });
     },
@@ -358,7 +434,12 @@ export default function App() {
 
   const handleSelectResolution = useCallback(
     (nextRes: Resolution) => {
+      detailSeqRef.current += 1;
       setResolution(nextRes);
+      setCandles([]);
+      setSelectedBucket(null);
+      setBucketDetail(null);
+      setDetailLoading(false);
       void loadData({ sym: symbol, res: nextRes, cfg: settings });
     },
     [symbol, settings, loadData]
@@ -464,7 +545,7 @@ export default function App() {
       if (!document.hidden && activeSymbolRef.current) {
         void loadIntel(activeSymbolRef.current);
       }
-    }, 30_000);
+    }, 60_000);
 
     return () => {
       bootAbortRef.current?.abort();
@@ -587,6 +668,19 @@ export default function App() {
           </div>
         )}
 
+        {activeView === 'scanner' && (
+          <ScannerView
+            activeSymbol={symbol}
+            tickers={tickers}
+            resolution={resolution}
+            settings={settings}
+            onSelectSymbol={(sym) => {
+              setActiveView('terminal');
+              handleSelectSymbol(sym);
+            }}
+          />
+        )}
+
         {activeView === 'charts' && (
           <MultiChartsGrid
             activeSymbol={symbol}
@@ -643,7 +737,11 @@ export default function App() {
         value={settings}
         onClose={() => setSettingsOpen(false)}
         onApply={(next) => {
+          detailSeqRef.current += 1;
           setSettings(next);
+          setSelectedBucket(null);
+          setBucketDetail(null);
+          setDetailLoading(false);
           void loadData({ sym: symbol, res: resolution, cfg: next });
         }}
         onBackfill10d={() => void runBackfill(10)}

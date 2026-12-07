@@ -32,7 +32,9 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
   const [showBackTop, setShowBackTop] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => {
+    let rafId: number | null = null;
+    const updateScrollState = () => {
+      rafId = null;
       const y = window.scrollY || window.pageYOffset;
       setShowBackTop(y > 520);
 
@@ -47,8 +49,17 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
       setActiveSec(current);
     };
 
+    const onScroll = () => {
+      if (rafId == null) {
+        rafId = window.requestAnimationFrame(updateScrollState);
+      }
+    };
+
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      if (rafId != null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, []);
 
   const jumpTo = (id: string) => {

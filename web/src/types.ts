@@ -1,7 +1,7 @@
 export type Resolution = '1m' | '1h' | '1d' | '1w' | '1M' | '1Y';
 export type SizeMode = 'or' | 'and';
 export type FlowSide = 'BUY' | 'SELL' | 'MIXED' | 'UNKNOWN';
-export type ViewTab = 'terminal' | 'charts' | 'intelligence';
+export type ViewTab = 'terminal' | 'scanner' | 'charts' | 'intelligence';
 
 export interface CandleBucket {
   time: number;
@@ -183,6 +183,38 @@ export interface PivotSet {
   r3?: number | null;
 }
 
+export interface FinraShortDay {
+  trade_date: string;
+  short_volume: number;
+  short_exempt_volume: number;
+  total_volume: number;
+  short_vol_pct: number;
+}
+
+export interface FinraShortSummary {
+  latest_date?: string | null;
+  short_volume?: number | null;
+  short_exempt_volume?: number | null;
+  total_volume?: number | null;
+  short_vol_pct?: number | null;
+  short_exempt_pct?: number | null;
+  avg_5d_short_pct?: number | null;
+  trend?: string;
+  history?: FinraShortDay[];
+  source?: string;
+}
+
+export interface FlowBreakdown {
+  inst_prints_count?: number;
+  iso_count?: number;
+  iso_notional?: number;
+  retail_subpenny_count?: number;
+  retail_subpenny_shares?: number;
+  late_report_count?: number;
+  oddlot_oex_vol?: number;
+  ext_oex_vol?: number;
+}
+
 export interface AnalystRow {
   analyst_name: string;
   firm: string;
@@ -246,10 +278,10 @@ export interface TickerIntel {
   };
   analyst_ratings?: {
     consensus_rating?: string;
-    consensus_score?: number;
-    price_target_avg?: number;
-    price_target_high?: number;
-    price_target_low?: number;
+    consensus_score?: number | null;
+    price_target_avg?: number | null;
+    price_target_high?: number | null;
+    price_target_low?: number | null;
     buy_count?: number;
     hold_count?: number;
     sell_count?: number;
@@ -266,8 +298,15 @@ export interface TickerIntel {
     sell_pct?: number;
     unknown_pct?: number;
     net_side?: FlowSide;
+    net_delta_shares?: number;
+    net_delta_dollars?: number;
+    absorption_signal?: string;
+    flow_breakdown?: FlowBreakdown;
+    finra_short_volume?: FinraShortSummary;
+    days_sampled?: number;
     top_levels?: DarkPoolLevel[];
   };
+  finra_short_volume?: FinraShortSummary;
   technicals?: {
     summary_rating?: string;
     summary_score?: number;
@@ -295,14 +334,14 @@ export interface TickerIntel {
     net_margin_pct?: number | null;
   };
   company_profile?: {
-    sector?: string;
-    industry?: string;
-    ceo?: string;
-    employees?: string | number;
-    website?: string;
-    headquarters?: string;
-    description?: string;
-    market_cap?: number;
+    sector?: string | null;
+    industry?: string | null;
+    ceo?: string | null;
+    employees?: string | number | null;
+    website?: string | null;
+    headquarters?: string | null;
+    description?: string | null;
+    market_cap?: number | null;
   };
   news?: Array<{
     title: string;
@@ -310,4 +349,95 @@ export interface TickerIntel {
     link?: string;
     published_at?: number | null;
   }>;
+}
+
+export interface ScannerWarmStatus {
+  running: boolean;
+  current_symbol: string;
+  remaining_symbols: string[];
+  completed_symbols: string[];
+  remaining_count: number;
+}
+
+export interface ScannerWatchlistItem {
+  symbol: string;
+  name: string;
+  exchange: string;
+  mode: string;
+  has_tick_data: boolean;
+  tick_days_count: number;
+  tick_days_cached: string[];
+  fetch_in_progress: boolean;
+  price: number | null;
+  change_pct: number | null;
+  rvol: number | null;
+  oex_pct: number | null;
+  oex_volume: number;
+  total_volume: number;
+  flagged_buckets: number;
+  max_z_score: number | null;
+  large_prints: number;
+  total_notional: number;
+  net_side: FlowSide;
+  buy_pct: number;
+  sell_pct: number;
+  net_delta_dollars: number;
+  absorption_signal: string;
+  iso_count: number;
+  iso_notional: number;
+  finra_short_pct: number | null;
+  finra_avg_5d_short_pct: number | null;
+  finra_short_trend: string;
+  finra_latest_date: string | null;
+  anomaly_score: number;
+  signals: string[];
+}
+
+export interface ScannerWatchlistResponse {
+  mode: 'watchlist';
+  resolution: string;
+  count: number;
+  tick_ready_count: number;
+  flagged_symbols_count: number;
+  warm_status: ScannerWarmStatus;
+  items: ScannerWatchlistItem[];
+  updated_at: number;
+}
+
+export interface FinraMoverItem {
+  symbol: string;
+  name: string;
+  exchange: string;
+  trade_date: string;
+  short_volume: number;
+  short_exempt_volume: number;
+  total_volume: number;
+  short_vol_pct: number;
+  short_exempt_pct: number;
+  avg_5d_short_pct: number;
+  delta_short_pct: number;
+  days_sampled: number;
+  trend: string;
+  anomaly_score: number;
+  signals: string[];
+}
+
+export interface FinraMoversResponse {
+  mode: 'finra_movers';
+  latest_date: string | null;
+  dates_cached: string[];
+  count: number;
+  items: FinraMoverItem[];
+  updated_at: number;
+}
+
+export interface CacheHealthResponse {
+  db_path: string;
+  db_size_bytes: number;
+  wal_size_bytes: number;
+  journal_mode: string;
+  table_counts: Record<string, number>;
+  tick_symbols: string[];
+  tick_symbols_count: number;
+  finra_dates: string[];
 }

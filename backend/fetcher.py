@@ -22,6 +22,7 @@ from alpaca.trading.enums import AssetClass, AssetStatus
 from alpaca.trading.requests import GetAssetsRequest
 
 from backend.cache import CacheStore
+from backend.classifier import is_retail_subpenny
 from backend.config import (
     BASE_EXCLUDED_CONDITIONS,
     DEFAULT_TICKERS,
@@ -46,17 +47,13 @@ MACRO_BENCHMARKS: tuple[dict[str, str], ...] = (
 )
 
 
-def parse_yahoo_macro_quote(spec: dict[str, str], payload: dict) -> Optional[dict]:
-    """Extract latest price and true 1-session prior close from Yahoo v8 5d chart JSON."""
-    results = (payload.get("chart") or {}).get("result") or []
-    if not results:
-        return None
-    res = results[0]
-    meta = res.get("meta") or {}
-    raw_price = meta.get("regularMarketPrice")
-    if raw_price is None:
-        return None
-    price = float(raw_price)
+def _extract_yahoo_prev_close(res: dict, meta: dict) -> Optional[float]:
+    """Resolve true prior-session close using date-aligned Yahoo daily bars before fallback."""
+    tz_name = meta.get("exchangeTimezoneName") or "America/New_York"
+    try:
+        exch_tz = ZoneInfo(tz_name)
+    except Exception:
+        exch_tz = NY_TZ
 
     timestamps = res.get("timestamp") or []
     closes_raw = ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
@@ -67,11 +64,6 @@ def parse_yahoo_macro_quote(spec: dict[str, str], payload: dict) -> Optional[dic
     ]
 
     prev_close: Optional[float] = None
-    tz_name = meta.get("exchangeTimezoneName") or "America/New_York"
-    try:
-        exch_tz = ZoneInfo(tz_name)
-    except Exception:
-        exch_tz = NY_TZ
     mkt_ts = meta.get("regularMarketTime")
     if pairs:
         if mkt_ts is not None:
@@ -85,8 +77,24 @@ def parse_yahoo_macro_quote(spec: dict[str, str], payload: dict) -> Optional[dic
             prev_close = pairs[-2][1]
 
     if prev_close is None:
-        fallback_prev = meta.get("previousClose") or meta.get("chartPreviousClose")
+        fallback_prev = meta.get("previousClose") if meta.get("previousClose") is not None else meta.get("chartPreviousClose")
         prev_close = float(fallback_prev) if fallback_prev is not None else None
+    return prev_close
+
+
+def parse_yahoo_macro_quote(spec: dict[str, str], payload: dict) -> Optional[dict]:
+    """Extract latest price and true 1-session prior close from Yahoo v8 5d chart JSON."""
+    results = (payload.get("chart") or {}).get("result") or []
+    if not results:
+        return None
+    res = results[0]
+    meta = res.get("meta") or {}
+    raw_price = meta.get("regularMarketPrice")
+    if raw_price is None:
+        return None
+    price = float(raw_price)
+    mkt_ts = meta.get("regularMarketTime")
+    prev_close = _extract_yahoo_prev_close(res, meta)
 
     change = round(price - prev_close, 4) if prev_close is not None else None
     change_pct = (
@@ -236,6 +244,11 @@ class AlpacaFetcher:
         self._assets_lock = threading.Lock()
         self._active_bg: set[str] = set()
         self._bg_lock = threading.Lock()
+        self._scanner_lock = threading.Lock()
+        self._scanner_running = False
+        self._scanner_current = ""
+        self._scanner_remaining: list[str] = []
+        self._scanner_completed: list[str] = []
         self._priority_symbol = ""
         self._symbol_messages: dict[str, str] = {}
         self._last_error: dict[str, tuple[float, str]] = {}
@@ -477,8 +490,9 @@ class AlpacaFetcher:
         excluded_by_tape = self.get_excluded_conditions_by_tape()
 
         minute_aggs: dict[int, dict] = {}
-        prev_consolidated_price: Optional[float] = None
-        pending_oex: Optional[RawTrade] = None
+        sub_oex_aggs: dict[int, dict[str, float]] = {}
+        prev_lit_price: Optional[float] = None
+        pending_oex: list[RawTrade] = []
 
         page_token: Optional[str] = None
         pages = 0
@@ -525,30 +539,54 @@ class AlpacaFetcher:
             for item in raw_list:
                 tape = item.get("z") or ""
                 conds = tuple(item.get("c") or ())
-                excluded_set = excluded_by_tape.get(tape, BASE_EXCLUDED_CONDITIONS)
-                if any(c in excluded_set for c in conds):
-                    continue
-
                 price = float(item["p"])
                 size = float(item["s"])
                 exch = item.get("x") or ""
                 ts_ns = parse_ts_ns(item["t"])
-                total_trades += 1
-                timely = non_timely_reason(tape, conds) is None
-
-                # Only timely consolidated prints may advance prev/next prices for tick attribution
-                if timely and pending_oex is not None:
-                    pending_oex.next_price = price
-                    page_oex_buffer.append(pending_oex)
-                    pending_oex = None
-
-                # Update 1-minute bucket streaming aggregate
                 ts_sec = ts_ns // 1_000_000_000
                 ts_min = ts_sec - (ts_sec % 60)
                 is_oex = exch == OFF_EXCHANGE_CODE
 
+                excluded_set = excluded_by_tape.get(tape, BASE_EXCLUDED_CONDITIONS)
+                if any(c in excluded_set for c in conds):
+                    if is_oex:
+                        sub = sub_oex_aggs.setdefault(ts_min, {"oddlot_oex_vol": 0.0, "ext_oex_vol": 0.0})
+                        if "I" in conds:
+                            sub["oddlot_oex_vol"] += size
+                            # Capture high-dollar institutional odd-lot algo clips ($50k+) without inflating share total
+                            if (price * size) >= self.settings.store_min_notional:
+                                page_oex_buffer.append(
+                                    RawTrade(
+                                        ts_ns=ts_ns,
+                                        price=price,
+                                        size=size,
+                                        exchange=exch,
+                                        conditions=conds,
+                                        tape=tape,
+                                        prev_price=prev_lit_price,
+                                        next_price=None,
+                                        trade_id=int(item.get("i") or 0),
+                                    )
+                                )
+                        if "T" in conds or "U" in conds:
+                            sub["ext_oex_vol"] += size
+                    continue
+
+                total_trades += 1
+                timely = non_timely_reason(tape, conds) is None
+                is_timely_lit = timely and not is_oex and not is_retail_subpenny(price)
+
+                # Strictly timely lit-exchange prints advance prev/next tick anchors (never dark/sub-penny prints)
+                if is_timely_lit and pending_oex:
+                    for po in pending_oex:
+                        po.next_price = price
+                        page_oex_buffer.append(po)
+                    pending_oex.clear()
+
+                # Update 1-minute bucket streaming aggregate
                 agg = minute_aggs.get(ts_min)
                 if agg is None:
+                    sub = sub_oex_aggs.get(ts_min, {})
                     minute_aggs[ts_min] = {
                         "ts_min": ts_min,
                         "open": price,
@@ -560,6 +598,8 @@ class AlpacaFetcher:
                         "oex_count": 1 if is_oex else 0,
                         "total_count": 1,
                         "vwap_num": price * size,
+                        "oddlot_oex_vol": float(sub.get("oddlot_oex_vol", 0.0)),
+                        "ext_oex_vol": float(sub.get("ext_oex_vol", 0.0)),
                     }
                 else:
                     if price > agg["high"]:
@@ -573,6 +613,9 @@ class AlpacaFetcher:
                     if is_oex:
                         agg["oex_vol"] += size
                         agg["oex_count"] += 1
+                    if ts_min in sub_oex_aggs:
+                        agg["oddlot_oex_vol"] = sub_oex_aggs[ts_min]["oddlot_oex_vol"]
+                        agg["ext_oex_vol"] = sub_oex_aggs[ts_min]["ext_oex_vol"]
 
                 # Retain qualifying FINRA 'D' prints for side classification & slider re-tuning
                 if is_oex and (
@@ -586,20 +629,25 @@ class AlpacaFetcher:
                         exchange=exch,
                         conditions=conds,
                         tape=tape,
-                        prev_price=prev_consolidated_price if timely else None,
+                        prev_price=prev_lit_price if timely else None,
                         next_price=None,
                         trade_id=int(item.get("i") or 0),
                     )
                     if timely:
-                        pending_oex = rt
+                        pending_oex.append(rt)
                     else:
                         page_oex_buffer.append(rt)
 
-                if timely:
-                    prev_consolidated_price = price
+                if is_timely_lit:
+                    prev_lit_price = price
 
             if page_oex_buffer:
                 oex_stored += self.cache.insert_oex_prints(symbol, page_oex_buffer)
+
+            for m_key, sub in sub_oex_aggs.items():
+                if m_key in minute_aggs:
+                    minute_aggs[m_key]["oddlot_oex_vol"] = sub["oddlot_oex_vol"]
+                    minute_aggs[m_key]["ext_oex_vol"] = sub["ext_oex_vol"]
 
             if pages == 1 or pages % 2 == 0:
                 if minute_aggs:
@@ -611,8 +659,8 @@ class AlpacaFetcher:
             if not page_token:
                 break
 
-        if pending_oex is not None:
-            oex_stored += self.cache.insert_oex_prints(symbol, [pending_oex])
+        if pending_oex:
+            oex_stored += self.cache.insert_oex_prints(symbol, pending_oex)
 
         self.cache.upsert_minute_buckets(symbol, minute_aggs.values())
         self.cache.log_fetch(symbol, day_str, pages, total_trades, oex_stored, status="ok")
@@ -794,8 +842,12 @@ class AlpacaFetcher:
                 def _should_abort() -> bool:
                     return bool(is_bg_auto and self._priority_symbol and self._priority_symbol != symbol)
 
+                was_preempted = False
                 for d in candidates:
-                    if len(fetched_dates) >= days or _should_abort():
+                    if len(fetched_dates) >= days:
+                        break
+                    if _should_abort():
+                        was_preempted = True
                         break
                     res = self.fetch_trading_day_trades(
                         symbol,
@@ -805,6 +857,7 @@ class AlpacaFetcher:
                         should_abort=_should_abort if is_bg_auto else None,
                     )
                     if res.get("aborted"):
+                        was_preempted = True
                         break
                     if res["cached"] or res["total_trades"] > 0:
                         fetched_dates.append(res["date"])
@@ -817,11 +870,120 @@ class AlpacaFetcher:
                     "trades_processed": total_trades,
                     "oex_prints_stored": oex_stored,
                     "api_calls_used": self.limiter.used_last_minute(),
+                    "preempted": was_preempted,
                 }
             finally:
                 self.fetch_in_progress = False
                 self.fetch_symbol = ""
                 self.fetch_message = ""
+                if self._priority_symbol == symbol:
+                    self._priority_symbol = ""
+
+    def get_scanner_warm_status(self) -> dict:
+        with self._scanner_lock:
+            return {
+                "running": self._scanner_running,
+                "current_symbol": self._scanner_current,
+                "remaining_symbols": list(self._scanner_remaining),
+                "completed_symbols": list(self._scanner_completed),
+                "remaining_count": len(self._scanner_remaining),
+            }
+
+    def warm_symbols(
+        self,
+        symbols: list[str],
+        *,
+        days: int = 1,
+        force: bool = False,
+        on_symbol_complete: Optional[Callable[[str], None]] = None,
+    ) -> dict:
+        """Queue sequential rate-limited background hydration for uncached scanner tickers."""
+        clean = []
+        seen = set()
+        for raw in symbols:
+            s = raw.upper().strip()
+            if s and s not in seen:
+                seen.add(s)
+                if force or self.needs_latest_day_refresh(s):
+                    clean.append(s)
+
+        if not self.is_configured:
+            return {
+                "started": False,
+                "queued_symbols": [],
+                "message": "Alpaca keys not configured; scanner uses local cache/demo.",
+            }
+        if not clean:
+            return {
+                "started": False,
+                "queued_symbols": [],
+                "message": "All requested symbols already have latest session cache.",
+            }
+
+        with self._scanner_lock:
+            if self._scanner_running:
+                existing_set = set(self._scanner_remaining)
+                added = [s for s in clean if s not in existing_set and s != self._scanner_current]
+                self._scanner_remaining.extend(added)
+                return {
+                    "started": False,
+                    "queued_symbols": added,
+                    "message": f"Appended {len(added)} symbol(s) to active scanner hydration queue.",
+                }
+            self._scanner_running = True
+            self._scanner_remaining = list(clean)
+            self._scanner_completed = []
+            self._scanner_current = ""
+
+        def _batch_worker() -> None:
+            preempt_counts: dict[str, int] = {}
+            try:
+                while True:
+                    with self._scanner_lock:
+                        if not self._scanner_remaining:
+                            break
+                        sym = self._scanner_remaining.pop(0)
+                        self._scanner_current = sym
+
+                    # Pause briefly if a user-triggered interactive symbol holds priority
+                    wait_loops = 0
+                    while self._priority_symbol and self._priority_symbol != sym and wait_loops < 40:
+                        time.sleep(0.5)
+                        wait_loops += 1
+
+                    try:
+                        res = self.fetch_recent_days(
+                            sym,
+                            days=days,
+                            force=force,
+                            skip_bars_if_recent=(not force),
+                            is_bg_auto=(not force),
+                        )
+                        if res.get("preempted") and preempt_counts.get(sym, 0) < 2:
+                            preempt_counts[sym] = preempt_counts.get(sym, 0) + 1
+                            with self._scanner_lock:
+                                if sym not in self._scanner_remaining:
+                                    self._scanner_remaining.append(sym)
+                            time.sleep(0.5)
+                            continue
+                        if on_symbol_complete:
+                            on_symbol_complete(sym)
+                        with self._scanner_lock:
+                            self._scanner_completed.append(sym)
+                    except Exception as exc:
+                        logger.warning("Scanner warm failed for %s: %s", sym, exc)
+                        self._last_error[sym] = (time.monotonic(), f"Scanner error ({sym}): {exc}")
+            finally:
+                with self._scanner_lock:
+                    self._scanner_running = False
+                    self._scanner_current = ""
+
+        threading.Thread(target=_batch_worker, daemon=True, name="scanner-warm").start()
+        return {
+            "started": True,
+            "queued_symbols": clean,
+            "message": f"Hydrating {len(clean)} scanner ticker(s) in background...",
+        }
 
     def start_background_fetch(
         self,
@@ -1120,10 +1282,9 @@ def parse_yahoo_ticker_profile(
             elif closes:
                 price = round(closes[-1], 4)
 
-            if len(closes) >= 2:
-                prev_close = round(closes[-2], 4)
-            elif meta.get("chartPreviousClose") is not None:
-                prev_close = round(float(meta["chartPreviousClose"]), 4)
+            resolved_prev = _extract_yahoo_prev_close(res, meta)
+            if resolved_prev is not None:
+                prev_close = round(resolved_prev, 4)
 
             day_high = (
                 round(float(meta["regularMarketDayHigh"]), 4)

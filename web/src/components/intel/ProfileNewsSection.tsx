@@ -8,12 +8,19 @@ interface ProfileNewsProps {
   intel: TickerIntel | null;
 }
 
+const cleanHost = (url?: string | null) => (url ? url.replace(/^https?:\/\//, '').replace(/\/+$/, '') : '');
+const safeHttpUrl = (url?: string | null): string | null => {
+  if (!url) return null;
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+};
+
 export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
   const facts = intel?.key_facts ?? [];
   const prof = intel?.company_profile ?? {};
   const news = intel?.news ?? [];
+  const safeWebsite = safeHttpUrl(prof.website);
 
-  const cleanHost = (url?: string) => (url ? url.replace(/^https?:\/\//, '').replace(/\/+$/, '') : '');
   const empFormatted =
     prof.employees != null && prof.employees !== '—'
       ? Number.isFinite(Number(prof.employees))
@@ -87,17 +94,17 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
             <KvRow label="Sector" value={prof.sector || intel?.sector || '—'} />
             <KvRow label="Industry" value={prof.industry || intel?.industry || '—'} />
             <KvRow label="Employees" value={empFormatted} />
-            <KvRow label="Headquarters" value={prof.headquarters || 'United States'} />
+            <KvRow label="Headquarters" value={prof.headquarters || '—'} />
             <div className="flex items-center justify-between gap-3 pt-1.5 text-xs">
               <span className="text-zinc-500">Website</span>
-              {prof.website ? (
+              {safeWebsite ? (
                 <a
-                  href={prof.website}
+                  href={safeWebsite}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 font-mono text-zinc-200 hover:text-zinc-50 hover:underline"
                 >
-                  <span>{cleanHost(prof.website)}</span>
+                  <span>{cleanHost(safeWebsite)}</span>
                   <ExternalLink className="h-3 w-3 text-zinc-500" />
                 </a>
               ) : (
@@ -122,28 +129,40 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-px bg-zinc-800 md:grid-cols-2 xl:grid-cols-3">
-            {news.map((item, idx) => (
-              <a
-                key={idx}
-                href={item.link || '#'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="group flex flex-col justify-between bg-zinc-950 p-4 transition-colors hover:bg-zinc-900/50"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <h3 className="text-xs font-medium leading-relaxed text-zinc-200 group-hover:text-zinc-50">
-                    {item.title}
-                  </h3>
-                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-300" />
+            {news.map((item, idx) => {
+              const link = safeHttpUrl(item.link);
+              const content = (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="text-xs font-medium leading-relaxed text-zinc-200 group-hover:text-zinc-50">
+                      {item.title}
+                    </h3>
+                    {link && <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-300" />}
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-zinc-900 pt-2 font-mono text-[10px] text-zinc-500">
+                    <span className="rounded border border-zinc-800/80 bg-zinc-900/60 px-1.5 py-0.5 uppercase text-zinc-400">
+                      {item.publisher || 'Market'}
+                    </span>
+                    <span>{fmtAge(item.published_at)}</span>
+                  </div>
+                </>
+              );
+              return link ? (
+                <a
+                  key={idx}
+                  href={link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group flex flex-col justify-between bg-zinc-950 p-4 transition-colors hover:bg-zinc-900/50"
+                >
+                  {content}
+                </a>
+              ) : (
+                <div key={idx} className="flex flex-col justify-between bg-zinc-950 p-4">
+                  {content}
                 </div>
-                <div className="mt-3 flex items-center justify-between border-t border-zinc-900 pt-2 font-mono text-[10px] text-zinc-500">
-                  <span className="rounded border border-zinc-800/80 bg-zinc-900/60 px-1.5 py-0.5 uppercase text-zinc-400">
-                    {item.publisher || 'Market'}
-                  </span>
-                  <span>{fmtAge(item.published_at)}</span>
-                </div>
-              </a>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

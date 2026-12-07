@@ -66,14 +66,31 @@ AVG_PRICE_CONDITIONS_BY_TAPE: dict[str, frozenset[str]] = {
 
 def non_timely_reason(tape: str, conditions: Iterable[str]) -> Optional[str]:
     """Return 'LATE_REPORT' or 'AVG_PRICE' if conditions mark a delayed/non-timely SIP print."""
+    if isinstance(conditions, tuple):
+        if not conditions or (len(conditions) == 1 and conditions[0] in ("@", " ")):
+            return None
+        conds = conditions
+    else:
+        conds = tuple(conditions)
+        if not conds:
+            return None
+
     tape_key = tape if tape in LATE_REPORT_CONDITIONS_BY_TAPE else ""
     late_codes = LATE_REPORT_CONDITIONS_BY_TAPE[tape_key]
     avg_codes = AVG_PRICE_CONDITIONS_BY_TAPE[tape_key]
-    conds = tuple(conditions)
-    if any(c in late_codes for c in conds):
-        return "LATE_REPORT"
-    if any(c in avg_codes for c in conds):
-        return "AVG_PRICE"
+    if len(conds) == 1:
+        c0 = conds[0]
+        if c0 in late_codes:
+            return "LATE_REPORT"
+        if c0 in avg_codes:
+            return "AVG_PRICE"
+        return None
+    for c in conds:
+        if c in late_codes:
+            return "LATE_REPORT"
+    for c in conds:
+        if c in avg_codes:
+            return "AVG_PRICE"
     return None
 
 # Condition F (Intermarket Sweep Order) indicates an aggressive taker sweep (Tier 2B).

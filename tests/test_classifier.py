@@ -233,3 +233,46 @@ def test_bvc_series_resets_across_overnight_gap():
     assert bvc_gap[-1] is not None and bvc_gap[-1] < 0.5
 
 
+def test_nbbo_imbalance_age_decay_and_flicker_stability():
+    # Base inside-ask BUY at 50ms: baseline confidence = 0.60
+    q_bid_heavy = RawQuote(ts_ns=1_000_000_000, bid=100.00, ask=100.10, bid_sz=900, ask_sz=100)
+    res_boost = classify_print(_trade(1050, 100.08), q_bid_heavy, stale_ms=500.0)
+    assert res_boost.final_side == "BUY"
+    assert "+IMBAL" in res_boost.reason
+    assert res_boost.conf == pytest.approx(0.68, abs=1e-4)
+
+    # Opposing heavy ask book -> gently damp confidence
+    q_ask_heavy = RawQuote(ts_ns=1_000_000_000, bid=100.00, ask=100.10, bid_sz=100, ask_sz=900)
+    res_opp = classify_print(_trade(1050, 100.08), q_ask_heavy, stale_ms=500.0)
+    assert "+OPP_BOOK" in res_opp.reason
+    assert res_opp.conf < 0.60
+
+    # Quote aging past grace floor (480ms vs 500ms stale cutoff) reduces confidence
+    q_bal = _quote(1000, 100.00, 100.10)
+    res_aging = classify_print(_trade(1480, 100.08), q_bal, stale_ms=500.0)
+    assert res_aging.stale is False
+    assert res_aging.conf < 0.60
+
+    # Quote flicker: NBBO stepped DOWN within 50ms prior to inside BUY -> +FLICKER damp
+    prev_higher = _quote(980, 100.05, 100.15)
+    classified, _ = classify_prints([_trade(1050, 100.08)], [prev_higher, q_bal], stale_ms=500.0)
+    assert "+FLICKER" in classified[0].reason
+    assert classified[0].conf < 0.60
+
+    # Flat midpoint must NEVER be forced even with strong book skew
+    res_mid_flat = classify_print(_trade(1050, 100.05, prev_price=100.05, next_price=100.05), q_bid_heavy)
+    assert res_mid_flat.final_side == "UNKNOWN"
+
+
+def test_bvc_series_with_parkinson_high_low():
+    opens = [100.0 + i * 0.2 for i in range(10)]
+    closes = [o + 0.3 for o in opens]
+    highs = [c + 0.4 for c in closes]
+    lows = [o - 0.3 for o in opens]
+    bvc = compute_bvc_series(closes, opens, window=10, highs=highs, lows=lows)
+    assert bvc[0] is None
+    assert all(x is None or (0.0 <= x <= 1.0) for x in bvc)
+    assert bvc[-1] is not None and bvc[-1] > 0.5
+
+
+

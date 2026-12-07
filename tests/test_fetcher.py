@@ -464,5 +464,119 @@ def test_get_fetch_status_reports_queued_and_aborted_page_flush(tmp_path: Path):
     assert buckets[0]["oex_vol"] == 500.0
 
 
+def test_lit_only_tick_rule_ignores_subpenny_and_consecutive_oex_prints(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKTEST", alpaca_secret_key="SECTEST", cache_dir=tmp_path / "lit")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    page = {
+        "trades": {
+            "NVDA": [
+                # True lit trade @ 140.00 -> sets prev_lit_price = 140.00
+                {"i": 1, "t": "2026-11-09T15:00:01.000000000Z", "p": 140.00, "s": 500, "x": "Q", "c": ["@"], "z": "C"},
+                # Retail sub-penny D fill @ 139.9123 -> must NOT become prev_price for institutional block
+                {"i": 2, "t": "2026-11-09T15:00:02.000000000Z", "p": 139.9123, "s": 500, "x": "D", "c": ["@"], "z": "C"},
+                # Back-to-back institutional D prints -> both get prev=140.00 and next=140.20 (skipping second D print!)
+                {"i": 3, "t": "2026-11-09T15:00:03.000000000Z", "p": 140.10, "s": 10_000, "x": "D", "c": ["@"], "z": "C"},
+                {"i": 4, "t": "2026-11-09T15:00:04.000000000Z", "p": 140.15, "s": 12_000, "x": "D", "c": ["@"], "z": "C"},
+                # Next timely lit print @ 140.20 -> resolves BOTH pending D prints cleanly
+                {"i": 5, "t": "2026-11-09T15:00:05.000000000Z", "p": 140.20, "s": 400, "x": "N", "c": ["@"], "z": "C"},
+            ]
+        },
+        "next_page_token": None,
+    }
+    fetcher._api_get = lambda _p, _q: page  # type: ignore[method-assign]
+    fetcher.get_excluded_conditions_by_tape = lambda: {"A": set(), "B": set(), "C": set(), "": set()}  # type: ignore[method-assign]
+
+    fetcher.fetch_trading_day_trades("NVDA", date(2026, 11, 9), force=True)
+    prints = cache.get_oex_prints("NVDA", 0, 2**62)
+    by_id = {p.trade_id: p for p in prints}
+    assert by_id[3].prev_price == 140.00 and by_id[3].next_price == 140.20
+    assert by_id[4].prev_price == 140.00 and by_id[4].next_price == 140.20
+
+
+def test_oddlot_and_ext_hours_subtypes_tracked_without_skewing_consolidated_vol(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKTEST", alpaca_secret_key="SECTEST", cache_dir=tmp_path / "sub")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    page = {
+        "trades": {
+            "NVDA": [
+                # Small odd-lot I on D (not >= $50k) -> counted in oddlot_oex_vol only
+                {"i": 10, "t": "2026-11-09T15:00:01Z", "p": 140.0, "s": 50, "x": "D", "c": ["I"], "z": "C"},
+                # Institutional notional odd-lot I on D (90 * $700 = $63k >= $50k) -> ALSO stored as OEX print
+                {"i": 11, "t": "2026-11-09T15:00:02Z", "p": 700.0, "s": 90, "x": "D", "c": ["I"], "z": "C"},
+                # Extended-hours T on D -> counted in ext_oex_vol
+                {"i": 12, "t": "2026-11-09T15:00:03Z", "p": 140.0, "s": 400, "x": "D", "c": ["T"], "z": "C"},
+                # Regular consolidated print creates the minute bucket
+                {"i": 13, "t": "2026-11-09T15:00:04Z", "p": 140.5, "s": 1000, "x": "Q", "c": ["@"], "z": "C"},
+            ]
+        },
+        "next_page_token": None,
+    }
+    fetcher._api_get = lambda _p, _q: page  # type: ignore[method-assign]
+    fetcher.get_excluded_conditions_by_tape = lambda: {"A": {"I", "T", "U"}, "B": {"I", "T", "U"}, "C": {"I", "T", "U"}, "": {"I", "T", "U"}}  # type: ignore[method-assign]
+
+    res = fetcher.fetch_trading_day_trades("NVDA", date(2026, 11, 9), force=True)
+    assert res["oex_stored"] == 1
+    m_rows = cache.get_minute_buckets("NVDA", 0, 2**50)
+    assert len(m_rows) == 1
+    assert m_rows[0]["total_vol"] == 1000.0
+    assert m_rows[0]["oex_vol"] == 0.0
+    assert m_rows[0]["oddlot_oex_vol"] == 140.0
+    assert m_rows[0]["ext_oex_vol"] == 400.0
+
+
+def test_parse_yahoo_ticker_profile_date_aligned_prev_close():
+    from backend.fetcher import parse_yahoo_ticker_profile
+
+    # Pre-close session: market time is Dec 8 10:00 ET, daily bars only include Dec 4 & Dec 7 yet
+    chart_payload = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {
+                        "exchangeTimezoneName": "America/New_York",
+                        "regularMarketPrice": 145.0,
+                        "regularMarketTime": 1796742000,  # 2026-12-08 10:00:00 ET
+                    },
+                    "timestamp": [
+                        1796396400,  # 2026-12-04 10:00 ET
+                        1796655600,  # 2026-12-07 10:00 ET
+                    ],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "close": [135.0, 140.0],
+                                "volume": [10_000_000, 12_000_000],
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    parsed = parse_yahoo_ticker_profile("NVDA", chart_payload, None)
+    assert parsed is not None
+    # Prior session close must be 140.0 (Dec 7), NOT 135.0 (Dec 4)!
+    assert parsed["prev_close"] == 140.0
+    assert parsed["change"] == 5.0
+    assert parsed["change_pct"] == 3.57
+
+
+def test_fetch_recent_days_reports_preempted_when_priority_switches(tmp_path: Path):
+    cfg = Settings(alpaca_api_key="PKTEST", alpaca_secret_key="SECTEST", cache_dir=tmp_path / "preempt")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+    fetcher._priority_symbol = "NVDA"
+    res = fetcher.fetch_recent_days("AMD", days=1, is_bg_auto=True)
+    assert res["preempted"] is True
+    assert res["dates_fetched"] == []
+
+
+
+
+
 
 

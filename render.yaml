@@ -17,4 +17,7 @@ services:
         value: delayed_sip
       - key: CORS_ORIGINS
         value: https://amankrrishav.github.io,http://localhost:8000,http://127.0.0.1:8000
+      # Mount a Render Disk at /var/data/cache and point CACHE_DIR there for cross-deploy SQLite persistence
+      - key: CACHE_DIR
+        value: ./cache
 

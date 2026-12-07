@@ -295,3 +295,59 @@ def test_cadence_window_bounds_ns_matches_chart_lookback():
     assert c_end >= b_end
 
 
+def test_multiday_summarize_ticker_footprint(tmp_path: Path):
+    from backend.bucketer import summarize_ticker_footprint
+
+    cache = CacheStore(tmp_path / "multi.db")
+    day1 = datetime.now(tz=NY_TZ).replace(hour=11, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    day2 = datetime.now(tz=NY_TZ).replace(hour=11, minute=0, second=0, microsecond=0)
+    ts1 = int(day1.timestamp())
+    ts2 = int(day2.timestamp())
+
+    cache.upsert_minute_buckets(
+        "NVDA",
+        [
+            {"ts_min": ts1, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.5, "total_vol": 100_000.0, "oex_vol": 40_000.0, "oex_count": 2, "total_count": 20, "vwap_num": 100.5 * 100_000.0},
+            {"ts_min": ts2, "open": 102.0, "high": 103.0, "low": 101.5, "close": 102.5, "total_vol": 120_000.0, "oex_vol": 60_000.0, "oex_count": 3, "total_count": 25, "vwap_num": 102.5 * 120_000.0},
+        ],
+    )
+    t1_ns = ts1 * 1_000_000_000 + 5_000_000_000
+    t2_ns = ts2 * 1_000_000_000 + 5_000_000_000
+    cache.insert_oex_prints(
+        "NVDA",
+        [
+            RawTrade(ts_ns=t1_ns, price=100.5, size=20_000, exchange="D", conditions=("@",), tape="C"),
+            RawTrade(ts_ns=t2_ns, price=102.5, size=30_000, exchange="D", conditions=("@",), tape="C"),
+        ],
+    )
+    cache.upsert_quotes(
+        "NVDA",
+        [
+            RawQuote(ts_ns=t1_ns - 50_000_000, bid=100.4, ask=100.5, bid_sz=500, ask_sz=500),
+            RawQuote(ts_ns=t2_ns - 50_000_000, bid=102.4, ask=102.5, bid_sz=500, ask_sz=500),
+        ],
+    )
+
+    fp = summarize_ticker_footprint(cache, "NVDA", spot_price=102.5)
+    assert fp["days_sampled"] == 2
+    assert fp["oex_pct_session"] == 50.0
+    assert fp["net_delta_shares"] == 30_000.0
+    assert len(fp["top_levels"]) == 2
+    assert fp["top_levels"][0]["price"] == 102.5
+    assert fp["net_delta_dollars"] > 0
+    assert fp["absorption_signal"] in ("MOMENTUM_ACCUMULATION", "BULLISH_ABSORPTION")
+
+
+def test_classify_absorption_regime_and_subtypes():
+    from backend.bucketer import classify_absorption_regime
+
+    # Flat/down price + strong Buy dark pool flow -> BULLISH_ABSORPTION
+    assert classify_absorption_regime(-0.4, 72.0, 18.0, 50_000.0, 52.0, 40.0) == "BULLISH_ABSORPTION"
+    # Flat/up price + strong Sell dark pool flow -> BEARISH_DISTRIBUTION
+    assert classify_absorption_regime(0.3, 18.0, 74.0, -50_000.0, 55.0, 42.0) == "BEARISH_DISTRIBUTION"
+    # High FINRA short ratio + high OEX -> SHORT_HEDGING_DOMINANCE
+    assert classify_absorption_regime(0.0, 45.0, 45.0, 0.0, 52.0, 61.0) == "SHORT_HEDGING_DOMINANCE"
+
+
+
+

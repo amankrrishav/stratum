@@ -1,9 +1,13 @@
 import type {
   BucketDetail,
+  CacheHealthResponse,
   CandlesResponse,
   DetectionSettings,
+  FinraMoversResponse,
   MacroResponse,
   Resolution,
+  ScannerWarmStatus,
+  ScannerWatchlistResponse,
   SearchResult,
   StatusResponse,
   TickerIntel,
@@ -101,9 +105,13 @@ async function requestOnce<T>(
 
   let res: Response;
   try {
+    const reqHeaders = new Headers(fetchOpts.headers);
+    if (fetchOpts.body != null && !reqHeaders.has('Content-Type')) {
+      reqHeaders.set('Content-Type', 'application/json');
+    }
     res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json' },
       ...fetchOpts,
+      headers: reqHeaders,
       signal: callerSignal?.aborted ? callerSignal : controller.signal,
     });
   } catch (err) {
@@ -311,4 +319,182 @@ export function triggerBackfill(
     body: JSON.stringify({ symbol, days, force }),
     timeoutMs: 30_000,
   });
+}
+
+export function fetchWatchlistScanner(
+  params: DetectionSettings & {
+    symbols?: string[];
+    resolution: '1m' | '1h' | '1d';
+    sort_by?: 'score' | 'z_score' | 'oex_pct' | 'notional' | 'short_pct' | 'net_delta';
+    limit?: number;
+  }
+): Promise<ScannerWatchlistResponse> {
+  const qs = new URLSearchParams({
+    mode: 'watchlist',
+    resolution: params.resolution,
+    lookback_days: String(params.lookback_days),
+    z_threshold: String(params.z_threshold),
+    min_size: String(params.min_size),
+    min_notional: String(params.min_notional),
+    size_mode: params.size_mode,
+    stale_ms: String(params.stale_ms),
+    auto_stale: String(params.auto_stale),
+    auto_adv: String(params.auto_adv),
+    exclude_retail_subpenny: String(params.exclude_retail_subpenny),
+    suppress_auction: String(params.suppress_auction),
+    sort_by: params.sort_by || 'score',
+    limit: String(params.limit ?? 25),
+  });
+  if (params.symbols && params.symbols.length > 0) {
+    qs.set('symbols', params.symbols.join(','));
+  }
+  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 35_000 });
+}
+
+export function fetchFinraMoversScanner(
+  opts: { min_total_vol?: number; limit?: number } = {}
+): Promise<FinraMoversResponse> {
+  const qs = new URLSearchParams({
+    mode: 'finra_movers',
+    min_total_vol: String(opts.min_total_vol ?? 500_000),
+    limit: String(opts.limit ?? 35),
+  });
+  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 25_000 });
+}
+
+export function warmScanner(
+  symbols?: string[],
+  days = 1,
+  force = false
+): Promise<{ started: boolean; queued_symbols: string[]; message: string }> {
+  return request('/api/scanner/warm', {
+    method: 'POST',
+    body: JSON.stringify({ symbols: symbols?.length ? symbols : null, days, force }),
+    timeoutMs: 25_000,
+  });
+}
+
+export function fetchCacheStats(): Promise<CacheHealthResponse> {
+  return request('/api/cache/stats', { timeoutMs: 15_000 });
+}
+
+export function pruneCache(keepDays = 45, pruneQuotesDays = 14): Promise<{
+  total_deleted: number;
+  db_size_bytes: number;
+  wal_size_bytes: number;
+}> {
+  return request('/api/cache/prune', {
+    method: 'POST',
+    body: JSON.stringify({ keep_days: keepDays, prune_quotes_days: pruneQuotesDays }),
+    timeoutMs: 25_000,
+  });
+}
+
+export function subscribeStatusStream(
+  symbol: string,
+  handlers: {
+    onStatus: (status: StatusResponse) => void;
+    onComplete?: (status: StatusResponse) => void;
+    onError?: () => void;
+  }
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    handlers.onError?.();
+    return () => {};
+  }
+
+  const url = `${API_BASE}/api/stream/status?symbol=${encodeURIComponent(symbol)}`;
+  const es = new EventSource(url);
+  let closed = false;
+
+  const cleanup = () => {
+    if (!closed) {
+      closed = true;
+      es.close();
+    }
+  };
+
+  es.addEventListener('status', (ev) => {
+    if (closed) return;
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as StatusResponse;
+      handlers.onStatus(data);
+    } catch {}
+  });
+
+  es.addEventListener('complete', (ev) => {
+    if (closed) return;
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as StatusResponse;
+      handlers.onComplete?.(data);
+    } catch {}
+    cleanup();
+  });
+
+  es.addEventListener('error', (ev) => {
+    if (closed) return;
+    const rawData = (ev as MessageEvent).data;
+    if (typeof rawData === 'string' && rawData) {
+      try {
+        const data = JSON.parse(rawData) as StatusResponse;
+        handlers.onComplete?.(data);
+        cleanup();
+        return;
+      } catch {}
+    }
+    cleanup();
+    handlers.onError?.();
+  });
+
+  return cleanup;
+}
+
+export function subscribeScannerStream(
+  opts: { symbols?: string[]; resolution?: '1m' | '1h' | '1d' },
+  handlers: {
+    onSnapshot: (snap: ScannerWatchlistResponse) => void;
+    onComplete?: (warmStatus: ScannerWarmStatus) => void;
+    onError?: () => void;
+  }
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    handlers.onError?.();
+    return () => {};
+  }
+
+  const qs = new URLSearchParams({ resolution: opts.resolution || '1h' });
+  if (opts.symbols?.length) qs.set('symbols', opts.symbols.join(','));
+  const es = new EventSource(`${API_BASE}/api/stream/scanner?${qs.toString()}`);
+  let closed = false;
+
+  const cleanup = () => {
+    if (!closed) {
+      closed = true;
+      es.close();
+    }
+  };
+
+  es.addEventListener('scanner', (ev) => {
+    if (closed) return;
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as ScannerWatchlistResponse;
+      handlers.onSnapshot(data);
+    } catch {}
+  });
+
+  es.addEventListener('complete', (ev) => {
+    if (closed) return;
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as ScannerWarmStatus;
+      handlers.onComplete?.(data);
+    } catch {}
+    cleanup();
+  });
+
+  es.addEventListener('error', () => {
+    cleanup();
+    handlers.onError?.();
+  });
+
+  return cleanup;
 }

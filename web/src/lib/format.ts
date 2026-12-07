@@ -7,7 +7,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function fmtVol(v: number | null | undefined): string {
-  if (v == null || Number.isNaN(v)) return '—';
+  if (v == null || !Number.isFinite(v)) return '—';
   const abs = Math.abs(v);
   if (abs >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
   if (abs >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
@@ -16,18 +16,19 @@ export function fmtVol(v: number | null | undefined): string {
 }
 
 export function fmtMoney(v: number | null | undefined): string {
-  if (v == null || Number.isNaN(v) || v <= 0) return '—';
+  if (v == null || !Number.isFinite(v) || v === 0) return '—';
+  const sign = v < 0 ? '-' : '';
   const abs = Math.abs(v);
-  if (abs >= 1e12) return `$${(v / 1e12).toFixed(2)}T`;
-  if (abs >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `$${(v / 1e3).toFixed(0)}K`;
-  return `$${v.toFixed(0)}`;
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(0)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
 }
 
 export function fmtPrice(v: number | null | undefined): string {
-  if (v == null || Number.isNaN(v)) return '—';
-  return v >= 10 ? `$${v.toFixed(2)}` : `$${v.toFixed(4)}`;
+  if (v == null || !Number.isFinite(v)) return '—';
+  return Math.abs(v) >= 10 ? `$${v.toFixed(2)}` : `$${v.toFixed(4)}`;
 }
 
 export function fmtTsShort(sec: number, resolution: Resolution | string): string {

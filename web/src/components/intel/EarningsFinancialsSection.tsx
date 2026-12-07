@@ -35,15 +35,15 @@ function EpsBarsSvg({ rows }: { rows: EarningsQuarterRow[] }) {
         <EmptyNotice text="No quarterly EPS forecast bars available." />
       ) : (
         <div className="flex h-36 items-end justify-between gap-2 border-b border-zinc-800 px-1 pt-4 pb-1">
-          {list.map((q) => {
+          {list.map((q, idx) => {
             const est = q.eps_est ?? 0;
             const act = q.eps_actual;
             const estH = Math.max(6, Math.round((Math.abs(est) / maxVal) * 86));
             const actH = act != null ? Math.max(6, Math.round((Math.abs(act) / maxVal) * 86)) : 0;
-            const beat = act != null && q.eps_est != null ? act >= q.eps_est : true;
+            const beat = act != null ? (q.eps_est != null ? act >= q.eps_est : act >= 0) : true;
 
             return (
-              <div key={q.fiscal_quarter} className="flex flex-1 flex-col items-center justify-end">
+              <div key={`${q.fiscal_quarter}-${q.report_date}-${idx}`} className="flex flex-1 flex-col items-center justify-end">
                 <div className="mb-1 font-mono text-[9px] text-zinc-400 tabular-nums">
                   {act != null ? `$${act.toFixed(2)}` : est !== 0 ? `$${est.toFixed(2)}` : '—'}
                 </div>

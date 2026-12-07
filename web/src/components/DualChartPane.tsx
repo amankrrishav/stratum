@@ -65,6 +65,7 @@ export function DualChartPane({
   const [hovered, setHovered] = useState<CandleBucket | null>(null);
   const [meanBaseline, setMeanBaseline] = useState<number | null>(null);
   const basePriceRef = useRef<number | null>(null);
+  const fitKeyRef = useRef<string>('');
 
   const isIntraday = resolution === '1m' || resolution === '1h';
   const visibleCandles = useMemo(
@@ -298,34 +299,13 @@ export function DualChartPane({
       })
     );
 
-    const markers: SeriesMarker<Time>[] = visibleCandles
-      .filter((c) => c.flagged || c.time === selectedTime)
-      .map((c) => {
-        if (c.time === selectedTime && !c.flagged) {
-          return {
-            time: c.time as Time,
-            position: 'aboveBar',
-            color: '#f4f4f5',
-            shape: 'circle',
-            text: 'SEL',
-          };
-        }
-        if (c.side === 'BUY') {
-          return { time: c.time as Time, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', text: 'DP' };
-        }
-        if (c.side === 'SELL') {
-          return { time: c.time as Time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'DP' };
-        }
-        return { time: c.time as Time, position: 'aboveBar', color: '#f59e0b', shape: 'circle', text: 'DP' };
-      });
-    cSeries.setMarkers(markers);
-
     if (visibleCandles.length > 0) {
       let basePx = visibleCandles[0].open;
       if (isIntraday) {
+        const etFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' });
         const last = visibleCandles[visibleCandles.length - 1];
-        const lastDate = new Date(last.time * 1000).toISOString().slice(0, 10);
-        const dayBars = visibleCandles.filter((c) => new Date(c.time * 1000).toISOString().slice(0, 10) === lastDate);
+        const lastDate = etFmt.format(new Date(last.time * 1000));
+        const dayBars = visibleCandles.filter((c) => etFmt.format(new Date(c.time * 1000)) === lastDate);
         const reg = dayBars.find((c) => c.session === 'REG') ?? dayBars[0];
         if (reg && Number.isFinite(reg.open)) basePx = reg.open;
       }
@@ -382,9 +362,42 @@ export function DualChartPane({
       setMeanBaseline(null);
     }
 
-    cChart.timeScale().fitContent();
-    oChart.timeScale().fitContent();
-  }, [visibleCandles, selectedTime, isIntraday]);
+    const curFitKey = `${symbol}:${resolution}:${showExtendedHours ? 'ext' : 'reg'}`;
+    if (visibleCandles.length > 0 && fitKeyRef.current !== curFitKey) {
+      fitKeyRef.current = curFitKey;
+      cChart.timeScale().fitContent();
+      oChart.timeScale().fitContent();
+    } else if (visibleCandles.length === 0) {
+      fitKeyRef.current = '';
+    }
+  }, [visibleCandles, isIntraday, symbol, resolution, showExtendedHours]);
+
+  // Lightweight marker-only updates so selecting a bar preserves zoom & scroll
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    const markers: SeriesMarker<Time>[] = visibleCandles
+      .filter((c) => c.flagged || c.time === selectedTime)
+      .map((c) => {
+        if (c.time === selectedTime && !c.flagged) {
+          return {
+            time: c.time as Time,
+            position: 'aboveBar',
+            color: '#f4f4f5',
+            shape: 'circle',
+            text: 'SEL',
+          };
+        }
+        if (c.side === 'BUY') {
+          return { time: c.time as Time, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', text: 'DP' };
+        }
+        if (c.side === 'SELL') {
+          return { time: c.time as Time, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', text: 'DP' };
+        }
+        return { time: c.time as Time, position: 'aboveBar', color: '#f59e0b', shape: 'circle', text: 'DP' };
+      });
+    cSeries.setMarkers(markers);
+  }, [visibleCandles, selectedTime]);
 
   // POC price line
   useEffect(() => {

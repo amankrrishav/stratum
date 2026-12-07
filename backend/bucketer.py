@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 import math
+import threading
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -262,7 +263,7 @@ def _merge_intraday_bars_and_ticks(
     bar_counts: dict[int, int] = defaultdict(int)
     for r in intraday_rows:
         ts_min = int(r["ts_min"])
-        k = ts_min if resolution == "1m" else _bucket_key(ts_min, resolution)
+        k = ts_min if resolution == "1m" else (ts_min - (ts_min % 3600) if resolution == "1h" else _bucket_key(ts_min, resolution))
         bar_counts[k] += 1
         g = base_map.get(k)
         if g is None:
@@ -287,7 +288,7 @@ def _merge_intraday_bars_and_ticks(
     tick_counts: dict[int, int] = defaultdict(int)
     for r in tick_rows:
         ts_min = int(r["ts_min"])
-        k = ts_min if resolution == "1m" else _bucket_key(ts_min, resolution)
+        k = ts_min if resolution == "1m" else (ts_min - (ts_min % 3600) if resolution == "1h" else _bucket_key(ts_min, resolution))
         tick_counts[k] += 1
 
     tick_buckets = _aggregate_minute_rows(tick_rows, resolution)
@@ -358,11 +359,22 @@ def resolve_effective_stale_ms(
     prints: Optional[list[RawTrade]] = None,
     stale_ms: float = 500.0,
     auto_stale: bool = True,
+    *,
+    quotes_sorted: bool = False,
 ) -> float:
     """Shared adaptive staleness computation consistent across chart badges and bucket detail."""
     if not auto_stale:
         return stale_ms
-    ordered_q = sorted(quotes, key=lambda q: q.ts_ns)
+    ordered_q = quotes if quotes_sorted else sorted(quotes, key=lambda q: q.ts_ns)
+    # Fast-path check: only compute print-to-quote fallback lags when quote cadence samples are sparse (< 8 gaps)
+    valid_gaps = 0
+    for i in range(1, len(ordered_q)):
+        gap = (ordered_q[i].ts_ns - ordered_q[i - 1].ts_ns) / 1_000_000.0
+        if 0.0 < gap <= 15_000.0:
+            valid_gaps += 1
+            if valid_gaps >= 8:
+                return estimate_adaptive_stale_ms(ordered_q, min_stale_ms=stale_ms, quotes_sorted=True)
+
     lags: list[float] = []
     if prints and ordered_q:
         q_ts = [q.ts_ns for q in ordered_q]
@@ -370,7 +382,9 @@ def resolve_effective_stale_ms(
             q = match_quote_before(ordered_q, q_ts, p.ts_ns)
             if q is not None:
                 lags.append((p.ts_ns - q.ts_ns) / 1_000_000.0)
-    return estimate_adaptive_stale_ms(ordered_q, min_stale_ms=stale_ms, fallback_lags_ms=lags)
+    return estimate_adaptive_stale_ms(
+        ordered_q, min_stale_ms=stale_ms, fallback_lags_ms=lags, quotes_sorted=True
+    )
 
 
 def _tod_prior_samples(
@@ -389,6 +403,10 @@ def _tod_prior_samples(
                 pcts.append(rec_pct)
                 vols.append(rec_vol)
     return pcts, vols
+
+
+_CANDLES_LOCK = threading.Lock()
+_CANDLES_CACHE: OrderedDict[tuple, tuple[list[CandleBucketOut], dict]] = OrderedDict()
 
 
 def build_candles_with_meta(
@@ -411,6 +429,30 @@ def build_candles_with_meta(
     """Assemble candles with adaptive ADV, adaptive staleness, retail filter, and TOD baseline."""
     symbol = symbol.upper().strip()
     now_sec = int(datetime.now(timezone.utc).timestamp())
+    c_key = (
+        cache.instance_id,
+        symbol,
+        cache.symbol_version(symbol),
+        resolution,
+        lookback_days,
+        round(z_threshold, 3),
+        round(fallback_mult, 3),
+        round(min_size, 1),
+        round(min_notional, 1),
+        size_mode,
+        round(stale_ms, 1),
+        auto_stale,
+        auto_adv,
+        exclude_retail_subpenny,
+        suppress_auction,
+        round(cluster_window_sec, 1),
+        now_sec // 300,
+    )
+    with _CANDLES_LOCK:
+        hit = _CANDLES_CACHE.get(c_key)
+        if hit is not None:
+            _CANDLES_CACHE.move_to_end(c_key)
+            return list(hit[0]), dict(hit[1])
 
     adv_dollars = compute_adv_dollars_20d(cache, symbol)
     effective_notional = resolve_effective_notional(min_notional, adv_dollars, auto_adv=auto_adv)
@@ -454,22 +496,23 @@ def build_candles_with_meta(
         b_key = _bucket_key(p.ts_ns // 1_000_000_000, resolution)
         prints_by_bucket[b_key].append(p)
 
-    all_quotes = sorted(
-        cache.get_quotes_range(symbol, range_start_ns - 60_000_000_000, range_end_ns),
-        key=lambda q: q.ts_ns,
-    )
+    all_quotes = cache.get_quotes_range(symbol, range_start_ns - 60_000_000_000, range_end_ns)
     all_quote_ts = [q.ts_ns for q in all_quotes]
 
     effective_stale_ms = resolve_effective_stale_ms(
-        all_quotes, prints=all_prints, stale_ms=stale_ms, auto_stale=auto_stale
+        all_quotes, prints=all_prints, stale_ms=stale_ms, auto_stale=auto_stale, quotes_sorted=True
     )
     meta["effective_stale_ms"] = effective_stale_ms
 
     closes = [b["close"] for b in raw_buckets]
     opens = [b["open"] for b in raw_buckets]
+    highs = [b["high"] for b in raw_buckets]
+    lows = [b["low"] for b in raw_buckets]
     times = [int(b["time"]) for b in raw_buckets]
     bvc_gap = 3600 if resolution == "1m" else (7200 if resolution == "1h" else None)
-    bvc_series = compute_bvc_series(closes, opens, window=20, times=times, max_gap_sec=bvc_gap)
+    bvc_series = compute_bvc_series(
+        closes, opens, window=20, times=times, max_gap_sec=bvc_gap, highs=highs, lows=lows
+    )
 
     oex_pcts: list[Optional[float]] = []
     for b in raw_buckets:
@@ -569,6 +612,9 @@ def build_candles_with_meta(
                     stale_ms=effective_stale_ms,
                     cluster_window_sec=cluster_window_sec,
                     exclude_retail_subpenny=exclude_retail_subpenny,
+                    quotes_sorted=True,
+                    quote_ts=all_quote_ts[lo_q:hi_q],
+                    trades_sorted=True,
                 )
                 agg = aggregate_bucket_classification(
                     classified,
@@ -618,6 +664,10 @@ def build_candles_with_meta(
 
     if tod_hits > 0:
         meta["baseline_mode"] = f"tod_{len(distinct_tick_dates)}d"
+    with _CANDLES_LOCK:
+        if len(_CANDLES_CACHE) >= 96:
+            _CANDLES_CACHE.popitem(last=False)
+        _CANDLES_CACHE[c_key] = (list(out), dict(meta))
     return out, meta
 
 
@@ -670,13 +720,59 @@ def _price_cluster_step(ref_price: float) -> float:
     return 1.00
 
 
+def classify_absorption_regime(
+    session_return_pct: Optional[float],
+    buy_pct: float,
+    sell_pct: float,
+    net_delta_shares: float,
+    oex_pct_session: Optional[float],
+    short_vol_pct: Optional[float] = None,
+) -> str:
+    """Detect institutional absorption/distribution divergence vs short-hedging flow."""
+    has_flow = (buy_pct + sell_pct) >= 25.0 and net_delta_shares != 0.0
+    if not has_flow:
+        if short_vol_pct is not None and short_vol_pct >= 55.0 and (oex_pct_session or 0.0) >= 45.0:
+            return "SHORT_HEDGING_DOMINANCE"
+        return "BALANCED_FLOW"
+
+    if net_delta_shares > 0 and buy_pct >= 58.0:
+        if session_return_pct is not None and session_return_pct <= 0.25:
+            return "BULLISH_ABSORPTION"
+        return "MOMENTUM_ACCUMULATION"
+
+    if net_delta_shares < 0 and sell_pct >= 58.0:
+        if session_return_pct is not None and session_return_pct >= -0.25:
+            return "BEARISH_DISTRIBUTION"
+        return "MOMENTUM_DISTRIBUTION"
+
+    if short_vol_pct is not None and short_vol_pct >= 55.0 and (oex_pct_session or 0.0) >= 45.0:
+        return "SHORT_HEDGING_DOMINANCE"
+    return "BALANCED_FLOW"
+
+
+_FOOTPRINT_LOCK = threading.Lock()
+_FOOTPRINT_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+
+
 def summarize_ticker_footprint(
     cache: CacheStore,
     symbol: str,
     spot_price: Optional[float] = None,
+    short_vol_pct: Optional[float] = None,
 ) -> dict:
-    """Compute local 20d ADV, 52W range, VWAP, OEX% footprint, net side, and top dark-pool price clusters."""
+    """Compute local 20d ADV, 52W range, VWAP, OEX% footprint, subtypes, absorption, and multi-day clusters."""
     sym = symbol.upper().strip()
+    cache_key = (cache.instance_id, sym, cache.symbol_version(sym), spot_price, short_vol_pct)
+    with _FOOTPRINT_LOCK:
+        hit = _FOOTPRINT_CACHE.get(cache_key)
+        if hit is not None:
+            _FOOTPRINT_CACHE.move_to_end(cache_key)
+            return {
+                **hit,
+                "flow_breakdown": dict(hit["flow_breakdown"]),
+                "top_levels": [dict(lvl) for lvl in hit["top_levels"]],
+            }
+
     now_sec = int(datetime.now(timezone.utc).timestamp())
     daily_bars = cache.get_daily_bars(sym, now_sec - 375 * 86400, now_sec + 86400)
 
@@ -694,28 +790,79 @@ def summarize_ticker_footprint(
     vwap = float(latest_daily["vwap"]) if (latest_daily and (latest_daily.get("vwap") or 0) > 0) else None
     ref_price = spot_price or (float(latest_daily["close"]) if latest_daily else None)
 
-    # Latest cached tick session footprint (up to last 7 calendar days to capture latest trading session)
-    tick_rows = cache.get_minute_buckets(sym, now_sec - 7 * 86400, now_sec + 86400)
+    # Multi-day cached tick footprint (up to 10 calendar / 5 trading days) + latest session summary
+    tick_rows = cache.get_minute_buckets(sym, now_sec - 10 * 86400, now_sec + 86400)
+    distinct_days: list = []
+    day_ranges_ns: list[tuple[int, int, float]] = []
+    session_return_pct: Optional[float] = None
+    oddlot_oex_vol = 0.0
+    ext_oex_vol = 0.0
     if tick_rows:
-        latest_day_et = datetime.fromtimestamp(int(tick_rows[-1]["ts_min"]), tz=NY_TZ).date()
+        from datetime import time as dt_time, timedelta
+
+        seen_dates = set()
+        # Use cached integer bounds per ET day instead of calling datetime.fromtimestamp on every row
+        cur_day_start_sec = -1
+        cur_day_end_sec = -1
+        for r in reversed(tick_rows):
+            t_sec = int(r["ts_min"])
+            if not (cur_day_start_sec <= t_sec < cur_day_end_sec):
+                d_et = datetime.fromtimestamp(t_sec, tz=NY_TZ).date()
+                d_start_dt = datetime.combine(d_et, dt_time(0, 0), tzinfo=NY_TZ)
+                d_end_dt = datetime.combine(d_et + timedelta(days=1), dt_time(0, 0), tzinfo=NY_TZ)
+                cur_day_start_sec = int(d_start_dt.timestamp())
+                cur_day_end_sec = int(d_end_dt.timestamp())
+                if d_et not in seen_dates:
+                    seen_dates.add(d_et)
+                    age_idx = len(distinct_days)
+                    distinct_days.append(d_et)
+                    day_ranges_ns.append(
+                        (
+                            cur_day_start_sec * 1_000_000_000,
+                            cur_day_end_sec * 1_000_000_000,
+                            0.72 ** age_idx,
+                        )
+                    )
+                    if len(distinct_days) >= 5:
+                        break
+        latest_day_et = distinct_days[0]
+        oldest_day_et = distinct_days[-1]
+        latest_start_sec = day_ranges_ns[0][0] // 1_000_000_000
+        latest_end_sec = day_ranges_ns[0][1] // 1_000_000_000
         session_ticks = [
             r for r in tick_rows
-            if datetime.fromtimestamp(int(r["ts_min"]), tz=NY_TZ).date() == latest_day_et
+            if latest_start_sec <= int(r["ts_min"]) < latest_end_sec
         ]
-        if vwap is None:
+        latest_daily_date = (
+            datetime.fromtimestamp(int(latest_daily["ts"]), tz=NY_TZ).date()
+            if latest_daily
+            else None
+        )
+        if session_ticks and (vwap is None or (latest_daily_date is not None and latest_day_et >= latest_daily_date)):
             tot_v = sum(float(r["total_vol"]) for r in session_ticks)
             tot_vw = sum(float(r["vwap_num"]) for r in session_ticks)
             if tot_v > 0 and tot_vw > 0:
                 vwap = round(tot_vw / tot_v, 4)
         oex_vol_session = sum(float(r["oex_vol"]) for r in session_ticks)
         total_vol_session = sum(float(r["total_vol"]) for r in session_ticks)
-        start_ns = int(session_ticks[0]["ts_min"]) * 1_000_000_000
-        end_ns = (int(session_ticks[-1]["ts_min"]) + 60) * 1_000_000_000
+        oddlot_oex_vol = round(sum(float(r.get("oddlot_oex_vol") or 0.0) for r in session_ticks), 2)
+        ext_oex_vol = round(sum(float(r.get("ext_oex_vol") or 0.0) for r in session_ticks), 2)
+        s_open = float(session_ticks[0]["open"]) if session_ticks else 0.0
+        s_close = float(session_ticks[-1]["close"]) if session_ticks else 0.0
+        if s_open > 0:
+            session_return_pct = round(((s_close - s_open) / s_open) * 100.0, 2)
+        sess_start_ns = int(session_ticks[0]["ts_min"]) * 1_000_000_000
+        sess_end_ns = (int(session_ticks[-1]["ts_min"]) + 60) * 1_000_000_000
+        multi_start_ns = int(datetime.combine(oldest_day_et, datetime.min.time(), tzinfo=NY_TZ).timestamp()) * 1_000_000_000
+        multi_end_ns = sess_end_ns
     else:
+        latest_day_et = None
         oex_vol_session = 0.0
         total_vol_session = 0.0
-        start_ns = (now_sec - 3 * 86400) * 1_000_000_000
-        end_ns = (now_sec + 86400) * 1_000_000_000
+        sess_start_ns = (now_sec - 3 * 86400) * 1_000_000_000
+        sess_end_ns = (now_sec + 86400) * 1_000_000_000
+        multi_start_ns = sess_start_ns
+        multi_end_ns = sess_end_ns
 
     oex_pct_session = (
         round((oex_vol_session / total_vol_session) * 100.0, 2)
@@ -723,38 +870,98 @@ def summarize_ticker_footprint(
         else None
     )
 
-    prints = cache.get_oex_prints(sym, start_ns, end_ns)
-    quotes = cache.get_quotes_range(sym, start_ns - 5_000_000_000, end_ns) if prints else []
-    stale_eff = estimate_adaptive_stale_ms(quotes, 500.0) if quotes else 500.0
-    classified, _ = classify_prints(prints, quotes, stale_ms=stale_eff) if prints else ([], [])
+    prints = cache.get_oex_prints(sym, multi_start_ns, multi_end_ns)
+    quotes = cache.get_quotes_range(sym, multi_start_ns - 5_000_000_000, multi_end_ns) if prints else []
+    stale_eff = estimate_adaptive_stale_ms(quotes, 500.0, quotes_sorted=True) if quotes else 500.0
+    classified_all, _ = (
+        classify_prints(prints, quotes, stale_ms=stale_eff, quotes_sorted=True, trades_sorted=True)
+        if prints
+        else ([], [])
+    )
 
-    if classified:
-        summary = aggregate_bucket_classification(classified)
+    session_classified = [
+        p for p in classified_all if sess_start_ns <= p.ts_ns <= sess_end_ns
+    ] if latest_day_et else classified_all
+
+    if session_classified:
+        summary = aggregate_bucket_classification(session_classified)
         buy_pct = float(summary["buy_pct"])
         sell_pct = float(summary["sell_pct"])
         unknown_pct = float(summary["unk_pct"])
         net_side = summary.get("side") or "UNKNOWN"
+        inst_sess = [p for p in session_classified if not p.retail_subpenny]
+        net_delta_shares = round(
+            sum(p.size for p in inst_sess if p.final_side == "BUY")
+            - sum(p.size for p in inst_sess if p.final_side == "SELL"),
+            2,
+        )
+        net_delta_dollars = round(
+            sum(p.price * p.size for p in inst_sess if p.final_side == "BUY")
+            - sum(p.price * p.size for p in inst_sess if p.final_side == "SELL"),
+            2,
+        )
+        iso_prints = [p for p in inst_sess if p.iso]
+        retail_prints = [p for p in session_classified if p.retail_subpenny]
+        late_prints = [p for p in session_classified if p.late_report]
+        flow_breakdown = {
+            "inst_prints_count": len(inst_sess),
+            "iso_count": len(iso_prints),
+            "iso_notional": round(sum(p.price * p.size for p in iso_prints), 2),
+            "retail_subpenny_count": len(retail_prints),
+            "retail_subpenny_shares": round(sum(p.size for p in retail_prints), 2),
+            "late_report_count": len(late_prints),
+            "oddlot_oex_vol": oddlot_oex_vol,
+            "ext_oex_vol": ext_oex_vol,
+        }
     else:
         buy_pct = 0.0
         sell_pct = 0.0
         unknown_pct = 0.0
         net_side = "UNKNOWN"
+        net_delta_shares = 0.0
+        net_delta_dollars = 0.0
+        flow_breakdown = {
+            "inst_prints_count": 0,
+            "iso_count": 0,
+            "iso_notional": 0.0,
+            "retail_subpenny_count": 0,
+            "retail_subpenny_shares": 0.0,
+            "late_report_count": 0,
+            "oddlot_oex_vol": oddlot_oex_vol,
+            "ext_oex_vol": ext_oex_vol,
+        }
 
-    # Build top dark-pool price clusters from classified prints (weighted by OEX share volume)
+    absorption_signal = classify_absorption_regime(
+        session_return_pct=session_return_pct,
+        buy_pct=buy_pct,
+        sell_pct=sell_pct,
+        net_delta_shares=net_delta_shares,
+        oex_pct_session=oex_pct_session,
+        short_vol_pct=short_vol_pct,
+    )
+
+    # Time-decayed multi-day dark-pool execution clusters (half-life ~ 2 trading days)
     top_levels: list[dict] = []
-    if classified:
-        step = _price_cluster_step(ref_price or classified[0].price)
+    if classified_all:
+        ref = ref_price or classified_all[-1].price
+        step = _price_cluster_step(ref)
         buckets: dict[float, dict] = {}
         total_clustered_vol = 0.0
-        for p in classified:
+        for p in classified_all:
             if p.retail_subpenny:
                 continue
+            decay = 1.0
+            for d_start_ns, d_end_ns, d_decay in day_ranges_ns:
+                if d_start_ns <= p.ts_ns < d_end_ns:
+                    decay = d_decay
+                    break
             lvl = round(round(p.price / step) * step, 2)
             entry = buckets.get(lvl)
             if entry is None:
                 entry = {
                     "price": lvl,
                     "oex_volume": 0.0,
+                    "weighted_vol": 0.0,
                     "notional": 0.0,
                     "prints_count": 0,
                     "buy_vol": 0.0,
@@ -762,15 +969,16 @@ def summarize_ticker_footprint(
                 }
                 buckets[lvl] = entry
             entry["oex_volume"] += p.size
+            entry["weighted_vol"] += p.size * decay
             entry["notional"] += p.price * p.size
             entry["prints_count"] += 1
             total_clustered_vol += p.size
             if p.final_side == "BUY":
-                entry["buy_vol"] += p.size
+                entry["buy_vol"] += p.size * decay
             elif p.final_side == "SELL":
-                entry["sell_vol"] += p.size
+                entry["sell_vol"] += p.size * decay
 
-        ranked = sorted(buckets.values(), key=lambda x: x["oex_volume"], reverse=True)[:5]
+        ranked = sorted(buckets.values(), key=lambda x: x["weighted_vol"], reverse=True)[:8]
         for entry in ranked:
             known = entry["buy_vol"] + entry["sell_vol"]
             if known <= 0:
@@ -794,7 +1002,7 @@ def summarize_ticker_footprint(
                 }
             )
 
-    return {
+    result = {
         "w52_high": round(w52_high, 4) if w52_high is not None else None,
         "w52_low": round(w52_low, 4) if w52_low is not None else None,
         "adv_vol_20d": round(adv_vol_20d, 1) if adv_vol_20d is not None else None,
@@ -807,5 +1015,19 @@ def summarize_ticker_footprint(
         "sell_pct": sell_pct,
         "unknown_pct": unknown_pct,
         "net_side": net_side,
+        "net_delta_shares": net_delta_shares,
+        "net_delta_dollars": net_delta_dollars,
+        "absorption_signal": absorption_signal,
+        "flow_breakdown": flow_breakdown,
+        "days_sampled": len(distinct_days),
         "top_levels": top_levels,
+    }
+    with _FOOTPRINT_LOCK:
+        if len(_FOOTPRINT_CACHE) >= 128:
+            _FOOTPRINT_CACHE.popitem(last=False)
+        _FOOTPRINT_CACHE[cache_key] = result
+    return {
+        **result,
+        "flow_breakdown": dict(flow_breakdown),
+        "top_levels": [dict(lvl) for lvl in top_levels],
     }

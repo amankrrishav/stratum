@@ -246,6 +246,76 @@ def test_cold_candles_seed_partial_failure_does_not_500(tmp_path: Path):
     assert "simulated timeout" in (body["warning"] or "")
 
 
+def test_scanner_endpoints_and_warm_route(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    app.state.cache.upsert_finra_short_volume(
+        "2026-12-03", [("AMD", 400_000, 0, 1_000_000, "Q")]
+    )
+    app.state.cache.upsert_finra_short_volume(
+        "2026-12-04", [("AMD", 900_000, 0, 1_500_000, "Q")]
+    )
+
+    wl = client.get("/api/scanner?mode=watchlist&symbols=NVDA,AMD&sync_finra=false")
+    assert wl.status_code == 200
+    wl_body = wl.json()
+    assert wl_body["mode"] == "watchlist"
+    assert wl_body["count"] == 2
+    assert {x["symbol"] for x in wl_body["items"]} == {"NVDA", "AMD"}
+
+    mv = client.get("/api/scanner?mode=finra_movers&min_total_vol=500000&sync_finra=false")
+    assert mv.status_code == 200
+    mv_body = mv.json()
+    assert mv_body["mode"] == "finra_movers"
+    assert mv_body["count"] == 1
+    assert mv_body["items"][0]["symbol"] == "AMD"
+
+    warm = client.post("/api/scanner/warm", json={"symbols": ["NVDA"], "days": 1})
+    assert warm.status_code == 200
+    assert warm.json()["started"] is False
+
+
+def test_sse_streams_and_cache_maintenance_endpoints(tmp_path: Path):
+    client = _client(tmp_path)
+
+    with client.stream("GET", "/api/stream/status?symbol=NVDA&once=true") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        assert resp.headers.get("x-accel-buffering") == "no"
+        raw_status = "".join(resp.iter_text())
+    assert "event: status" in raw_status
+    assert '"symbol":"NVDA"' in raw_status or '"symbol": "NVDA"' in raw_status
+
+    with client.stream("GET", "/api/stream/scanner?symbols=NVDA,AMD&once=true") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        raw_scan = "".join(resp.iter_text())
+    assert "event: scanner" in raw_scan
+    assert "NVDA" in raw_scan
+
+    stats = client.get("/api/cache/stats")
+    assert stats.status_code == 200
+    assert stats.json()["journal_mode"] == "wal"
+
+    pruned = client.post("/api/cache/prune", json={"keep_days": 45, "prune_quotes_days": 14})
+    assert pruned.status_code == 200
+    assert pruned.json()["total_deleted"] == 0
+
+
+def test_candles_auto_fetch_false_skips_blocking_quote_enrichment(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    fetcher = app.state.fetcher
+    with patch.object(type(fetcher), "is_configured", new=property(lambda self: True)), patch.object(
+        fetcher, "ensure_quotes_for_prints"
+    ) as mock_quotes:
+        res = client.get("/api/candles?symbol=NVDA&resolution=1h&auto_fetch=false")
+        assert res.status_code == 200
+        mock_quotes.assert_not_called()
+
+
+
+
 
 
 

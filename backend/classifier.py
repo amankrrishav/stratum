@@ -26,9 +26,10 @@ def estimate_adaptive_stale_ms(
     min_stale_ms: float = 500.0,
     max_stale_ms: float = 3000.0,
     fallback_lags_ms: Optional[list[float]] = None,
+    quotes_sorted: bool = False,
 ) -> float:
     """Adapt quote staleness cutoff to each ticker's intra-cluster median NBBO update cadence."""
-    ordered = sorted(quotes, key=lambda q: q.ts_ns)
+    ordered = quotes if quotes_sorted else sorted(quotes, key=lambda q: q.ts_ns)
     gaps_ms: list[float] = []
     for i in range(1, len(ordered)):
         gap = (ordered[i].ts_ns - ordered[i - 1].ts_ns) / 1_000_000.0
@@ -61,18 +62,45 @@ def norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
+def compute_quote_imbalance(quote: RawQuote) -> float:
+    """Order-book size skew in [-1, 1]: positive when bid size exceeds ask size."""
+    tot = quote.bid_sz + quote.ask_sz
+    if tot <= 0.0:
+        return 0.0
+    return (quote.bid_sz - quote.ask_sz) / tot
+
+
+def compute_microprice(quote: RawQuote) -> float:
+    """Size-weighted microprice between bid and ask."""
+    tot = quote.bid_sz + quote.ask_sz
+    if tot <= 0.0:
+        return (quote.bid + quote.ask) * 0.5
+    return (quote.bid * quote.ask_sz + quote.ask * quote.bid_sz) / tot
+
+
+def match_quote_with_prev(
+    quotes: list[RawQuote],
+    quote_timestamps: list[int],
+    ts_ns: int,
+) -> tuple[Optional[RawQuote], Optional[RawQuote]]:
+    """Binary-search the last NBBO quote <= ts_ns and its immediate predecessor."""
+    if not quotes:
+        return None, None
+    idx = bisect_right(quote_timestamps, ts_ns) - 1
+    if idx < 0:
+        return None, None
+    prev_q = quotes[idx - 1] if idx > 0 else None
+    return quotes[idx], prev_q
+
+
 def match_quote_before(
     quotes: list[RawQuote],
     quote_timestamps: list[int],
     ts_ns: int,
 ) -> Optional[RawQuote]:
     """Binary-search the last NBBO quote with quote.ts_ns <= ts_ns."""
-    if not quotes:
-        return None
-    idx = bisect_right(quote_timestamps, ts_ns) - 1
-    if idx < 0:
-        return None
-    return quotes[idx]
+    q, _ = match_quote_with_prev(quotes, quote_timestamps, ts_ns)
+    return q
 
 
 def _unknown_print(
@@ -114,8 +142,9 @@ def classify_print(
     trade: RawTrade,
     quote: Optional[RawQuote],
     stale_ms: float = 500.0,
+    prev_quote: Optional[RawQuote] = None,
 ) -> ClassifiedPrint:
-    """Classify a single print using Lee-Ready, EMO, spread-relative confidence, staleness, and ISO boost."""
+    """Classify a single print using Lee-Ready, EMO, microprice imbalance, stability, and ISO boost."""
     is_iso = ISO_CONDITION_CODE in trade.conditions
     is_retail = is_retail_subpenny(trade.price)
     nt_reason = non_timely_reason(trade.tape, trade.conditions)
@@ -206,6 +235,44 @@ def classify_print(
     if reason in ("ABOVE_MID", "BELOW_MID") and spread_bps > 40.0:
         conf *= max(0.5, 40.0 / spread_bps)
 
+    # Quote-age decay for aging non-stale quotes (> max(100ms, 25% of stale threshold))
+    grace_ms = max(100.0, stale_ms * 0.25)
+    if (
+        not is_stale
+        and emo_side in ("BUY", "SELL")
+        and reason not in ("AT_OR_ABOVE_ASK", "AT_OR_BELOW_BID")
+        and stale_ms > grace_ms
+        and age_ms > grace_ms
+        and conf > 0.0
+    ):
+        decay_frac = min(1.0, (age_ms - grace_ms) / max(1.0, stale_ms - grace_ms))
+        conf *= 1.0 - 0.20 * decay_frac
+
+    # NBBO size-imbalance confirmation / opposing-book damping on sub-certain fills
+    if emo_side in ("BUY", "SELL") and 0.0 < conf < 1.0:
+        imbal = compute_quote_imbalance(quote)
+        same_skew = imbal if emo_side == "BUY" else -imbal
+        if same_skew >= 0.35:
+            conf = min(1.0, conf + 0.08)
+            reason = f"{reason}+IMBAL"
+        elif same_skew <= -0.45:
+            conf *= 0.85
+            reason = f"{reason}+OPP_BOOK"
+
+    # Pre-trade quote stability: damp if NBBO flickered against trade side within 50ms
+    if (
+        prev_quote is not None
+        and emo_side in ("BUY", "SELL")
+        and 0.0 < conf < 1.0
+        and 0 <= (quote.ts_ns - prev_quote.ts_ns) <= 50_000_000
+        and prev_quote.bid > 0.0
+        and prev_quote.ask > prev_quote.bid + _EPS
+    ):
+        prev_mid = (prev_quote.bid + prev_quote.ask) * 0.5
+        if (emo_side == "BUY" and mid < prev_mid - _EPS) or (emo_side == "SELL" and mid > prev_mid + _EPS):
+            conf *= 0.85
+            reason = f"{reason}+FLICKER"
+
     # Tier 2B: ISO (condition 'F') boost when direction is established
     if is_iso and emo_side in ("BUY", "SELL"):
         conf = min(1.0, conf + 0.15)
@@ -240,15 +307,20 @@ def classify_prints(
     stale_ms: float = 500.0,
     cluster_window_sec: float = 90.0,
     exclude_retail_subpenny: bool = True,
+    *,
+    quotes_sorted: bool = False,
+    quote_ts: Optional[list[int]] = None,
+    trades_sorted: bool = False,
 ) -> tuple[list[ClassifiedPrint], list[dict]]:
     """Classify a sequence of prints and group consecutive same-side prints into program clusters."""
-    sorted_quotes = sorted(quotes, key=lambda q: q.ts_ns)
-    quote_ts = [q.ts_ns for q in sorted_quotes]
+    sorted_quotes = quotes if quotes_sorted else sorted(quotes, key=lambda q: q.ts_ns)
+    q_ts = quote_ts if quote_ts is not None else [q.ts_ns for q in sorted_quotes]
+    ordered_trades = trades if trades_sorted else sorted(trades, key=lambda x: x.ts_ns)
 
     classified: list[ClassifiedPrint] = []
-    for t in sorted(trades, key=lambda x: x.ts_ns):
-        q = match_quote_before(sorted_quotes, quote_ts, t.ts_ns)
-        classified.append(classify_print(t, q, stale_ms=stale_ms))
+    for t in ordered_trades:
+        q, prev_q = match_quote_with_prev(sorted_quotes, q_ts, t.ts_ns)
+        classified.append(classify_print(t, q, stale_ms=stale_ms, prev_quote=prev_q))
 
     clusters = cluster_prints(
         classified,
@@ -312,12 +384,18 @@ def compute_bvc_series(
     window: int = 20,
     times: Optional[list[int]] = None,
     max_gap_sec: Optional[int] = None,
+    highs: Optional[list[float]] = None,
+    lows: Optional[list[float]] = None,
 ) -> list[Optional[float]]:
-    """Tier 1/2C: Bulk Volume Classification buy fraction Φ(ΔP / σ) per bucket."""
+    """Tier 1/2C: Bulk Volume Classification Φ(ΔP / σ) with Parkinson range-vol blending."""
     n = len(closes)
     if n == 0:
         return []
     dps: list[float] = []
+    parkinson_vars: list[Optional[float]] = []
+    has_hl = highs is not None and lows is not None and len(highs) == n and len(lows) == n
+    four_ln2 = 4.0 * math.log(2.0)
+
     for i in range(n):
         if i == 0 or (
             times is not None
@@ -328,6 +406,13 @@ def compute_bvc_series(
         else:
             dps.append(closes[i] - closes[i - 1])
 
+        if has_hl and highs is not None and lows is not None and highs[i] > lows[i]:
+            parkinson_vars.append(((highs[i] - lows[i]) ** 2) / four_ln2)
+        else:
+            parkinson_vars.append(None)
+
+    alpha = 2.0 / (max(2, window) + 1.0)
+    ewma_var: Optional[float] = None
     out: list[Optional[float]] = []
     for i in range(n):
         start = max(0, i - window + 1)
@@ -336,8 +421,19 @@ def compute_bvc_series(
             out.append(None)
             continue
         mean = sum(hist) / len(hist)
-        var = sum((x - mean) ** 2 for x in hist) / max(1, len(hist) - 1)
-        std = math.sqrt(var)
+        sample_var = sum((x - mean) ** 2 for x in hist) / max(1, len(hist) - 1)
+        cur_p_var = parkinson_vars[i]
+        inst_var = 0.65 * sample_var + 0.35 * cur_p_var if cur_p_var is not None else sample_var
+        if ewma_var is None or (
+            times is not None
+            and max_gap_sec is not None
+            and i > 0
+            and (times[i] - times[i - 1]) > max_gap_sec
+        ):
+            ewma_var = inst_var
+        else:
+            ewma_var = alpha * inst_var + (1.0 - alpha) * ewma_var
+        std = math.sqrt(max(0.0, ewma_var))
         if std < 1e-8:
             out.append(0.5)
             continue
