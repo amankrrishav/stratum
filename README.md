@@ -34,19 +34,6 @@
   - **Live SSE Telemetry (`GET /api/stream/status`, `GET /api/stream/scanner`):** Real-time background hydration progress with automatic client HTTP fallback and background priority preemption (`POST /api/scanner/warm`).
   - **SQLite WAL Durability (`GET /api/cache/stats`, `POST /api/cache/prune`):** Thread-local connection pooling, raw tuple hot-path deserialization, version-keyed in-memory caches, and retention pruning with WAL checkpointing.
 
-## API Reference (Key Routes)
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/api/health` | Service status, configured feed (`delayed_sip`), and organization metadata |
-| `GET` | `/api/candles` | Time-bucketed OHLCV, TOD Z-scores, EMO/BVC flow classification (`1m`/`1h`/`1d`/`1w`/`1M`/`1Y`) |
-| `GET` | `/api/trades` | Bucket print inspector with NBBO quote matching, late/retail tags, and 90s clusters |
-| `GET` | `/api/ticker-intel` | 8-section telemetry payload (SEC EDGAR US-GAAP/IFRS, Nasdaq targets/earnings/holdings/short interest, FINRA RegSHO, Technicals, Alpaca/Yahoo News) |
-| `GET` | `/api/scanner` | Watchlist dark pool scanner & market-wide FINRA RegSHO movers |
-| `POST` | `/api/scanner/warm` | Priority-aware background watchlist hydration queue |
-| `GET` | `/api/stream/status` | Server-Sent Events stream for single-ticker SIP hydration |
-| `GET` | `/api/stream/scanner` | Server-Sent Events stream for live watchlist scanner progress |
-| `GET` / `POST` | `/api/cache/stats` · `/api/cache/prune` | SQLite WAL storage telemetry and retention cleanup |
 
 ## Known Limitations
 
