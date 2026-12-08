@@ -218,10 +218,10 @@ export interface FlowBreakdown {
 export interface AnalystRow {
   analyst_name: string;
   firm: string;
-  stars: number;
+  stars: number | null;
   action: string;
   rating: string;
-  price_target: number;
+  price_target: number | null;
   date: string;
 }
 
@@ -293,7 +293,9 @@ export interface TickerIntel {
     oex_pct_session?: number | null;
     oex_volume_session?: number;
     total_volume_session?: number;
+    adv_vol_20d?: number | null;
     adv_dollars_20d?: number | null;
+    vwap?: number | null;
     buy_pct?: number;
     sell_pct?: number;
     unknown_pct?: number;

@@ -314,6 +314,131 @@ def test_candles_auto_fetch_false_skips_blocking_quote_enrichment(tmp_path: Path
         mock_quotes.assert_not_called()
 
 
+def test_ticker_intel_auto_recomputes_after_local_bars_written(tmp_path: Path):
+    client = _client(tmp_path)
+    app = client.app  # type: ignore[attr-defined]
+    fetcher = app.state.fetcher
+    sample_profile = {
+        "symbol": "AMD",
+        "name": "Advanced Micro Devices",
+        "exchange": "NASDAQ",
+        "sector": "Technology",
+        "industry": "Semiconductors",
+        "price": 180.0,
+        "prev_close": 176.0,
+        "change": 4.0,
+        "change_pct": 2.27,
+        "day_high": 181.0,
+        "day_low": 175.0,
+        "day_volume": 12_000_000.0,
+        "w52_high": 220.0,
+        "w52_low": 120.0,
+        "news": [],
+        "source": "live",
+    }
+    empty_nasdaq = {
+        "analyst": {"symbol": "AMD", "consensus_rating": "BUY", "consensus_score": 4.5, "price_target_avg": 210.0, "price_target_high": 250.0, "price_target_low": 170.0, "buy_count": 10, "hold_count": 2, "sell_count": 0, "total_analysts": 12, "analysts_table": [], "company_info": {}, "source": "nasdaq"},
+        "earnings_fin": {"upcoming_earnings": {"date": "Dec 2026", "consensus_eps_estimate": 2.5}, "earnings_history": [], "income_statement": {}, "balance_sheet": {}, "source": "nasdaq"},
+        "market_stats": {"pe_forward": 35.0, "peg_ratio": 1.8, "institutional_ownership_pct": 80.0},
+    }
+    empty_sec = {"symbol": "AMD", "income_statement": {}, "balance_sheet": {}, "eps_history": [], "source": "unavailable"}
+
+    with patch.object(fetcher, "get_ticker_profile", return_value=sample_profile), patch(
+        "backend.intelligence.fetch_nasdaq_comprehensive", return_value=empty_nasdaq
+    ), patch("backend.intelligence.fetch_sec_edgar_fundamentals", return_value=empty_sec), patch(
+        "backend.intelligence.summarize_finra_short_volume", return_value={}
+    ):
+        r1 = client.get("/api/ticker-intel?symbol=AMD")
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert len(b1["technicals"]["oscillators"]) == 0
+        assert b1["analyst_ratings"]["price_target_avg"] == 210.0
+        assert b1["key_stats"]["valuation"]["pe_forward"] == 35.0
+
+        # Now seed daily bars and minute buckets without force=true -> Technicals & Footprint fill immediately
+        base_ts = 1_700_000_000
+        bars = [
+            {"ts": base_ts + i * 86400, "open": 150.0 + i * 0.4, "high": 151.0 + i * 0.4, "low": 149.0 + i * 0.4, "close": 150.5 + i * 0.4, "volume": 1_000_000.0}
+            for i in range(60)
+        ]
+        app.state.cache.upsert_daily_bars("AMD", bars)
+        app.state.cache.upsert_daily_bars("SPY", bars)
+
+        r2 = client.get("/api/ticker-intel?symbol=AMD")
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert len(b2["technicals"]["oscillators"]) > 0
+        assert len(b2["technicals"]["moving_averages"]) > 0
+        assert b2["key_stats"]["share_structure"]["beta_5y"] == 1.0
+
+
+def test_ticker_profile_uses_alpaca_news_when_yahoo_search_rate_limited(tmp_path: Path):
+    cfg = Settings(
+        alpaca_api_key="test-key",
+        alpaca_secret_key="test-secret",
+        cache_dir=tmp_path / "cache",
+    )
+    app = create_app(cfg)
+    client = TestClient(app)
+    chart_ok = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {
+                        "regularMarketPrice": 210.5,
+                        "chartPreviousClose": 205.0,
+                        "fullExchangeName": "NASDAQ",
+                        "longName": "Apple Inc.",
+                    },
+                    "indicators": {"quote": [{"close": [210.5], "high": [212.0], "low": [208.0], "volume": [5_000_000.0]}]},
+                }
+            ]
+        }
+    }
+    alpaca_ok = {
+        "news": [
+            {
+                "headline": "Apple Unveils Next-Gen Silicon",
+                "source": "MarketWire",
+                "url": "https://example.com/aapl-news",
+                "created_at": "2026-12-08T14:00:00Z",
+            }
+        ]
+    }
+
+    class _Resp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._d = data
+        def json(self):
+            return self._d
+
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def get(self, url, params=None, headers=None):
+            if "chart/" in url:
+                return _Resp(200, chart_ok)
+            if "finance/search" in url:
+                return _Resp(429, {})
+            if "alpaca.markets/v1beta1/news" in url:
+                return _Resp(200, alpaca_ok)
+            return _Resp(404, {})
+
+    with patch("backend.fetcher.httpx.Client", _Client):
+        res = client.get("/api/ticker-profile?symbol=AAPL")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["price"] == 210.5
+    assert len(body["news"]) == 1
+    assert body["news"][0]["title"] == "Apple Unveils Next-Gen Silicon"
+    assert body["news"][0]["publisher"] == "MarketWire"
+
+
 
 
 

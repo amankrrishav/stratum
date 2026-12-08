@@ -83,6 +83,8 @@ export default function App() {
   const userSelectedSymRef = useRef(false);
   const activeSymbolRef = useRef(symbol);
   activeSymbolRef.current = symbol;
+  const selectedBucketRef = useRef(selectedBucket);
+  selectedBucketRef.current = selectedBucket;
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current != null) {
@@ -96,18 +98,12 @@ export default function App() {
   }, []);
 
   const loadIntel = useCallback(async (sym: string) => {
+    const targetSym = sym.toUpperCase().trim();
     const seq = ++intelSeqRef.current;
     try {
-      const data = await fetchTickerIntel(sym);
-      if (seq !== intelSeqRef.current) return;
-      setIntel((prev) =>
-        prev &&
-        prev.symbol === data.symbol &&
-        prev.updated_at === data.updated_at &&
-        prev.spot_price === data.spot_price
-          ? prev
-          : data
-      );
+      const data = await fetchTickerIntel(targetSym);
+      if (seq !== intelSeqRef.current || activeSymbolRef.current !== targetSym) return;
+      setIntel(data);
     } catch {
       // Optional enrichment; chart & flow remain fully operational
     }
@@ -154,7 +150,14 @@ export default function App() {
   );
 
   const loadDataRef = useRef<
-    (opts?: { sym?: string; res?: Resolution; cfg?: DetectionSettings; quiet?: boolean; autoFetch?: boolean }) => Promise<void>
+    (opts?: {
+      sym?: string;
+      res?: Resolution;
+      cfg?: DetectionSettings;
+      quiet?: boolean;
+      autoFetch?: boolean;
+      syncIntel?: boolean;
+    }) => Promise<void>
   >(async () => {});
 
   const schedulePoll = useCallback(
@@ -202,7 +205,7 @@ export default function App() {
             return;
           }
 
-          await loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false });
+          await loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false, syncIntel: true });
           if (activeSymbolRef.current !== targetSym) return;
 
           if (st.fetch_message && st.fetch_message.startsWith('Fetch error')) {
@@ -275,7 +278,7 @@ export default function App() {
           if (activeSymbolRef.current !== targetSym) return;
           sseCleanupRef.current = null;
           setStatusInfo(st);
-          await loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false });
+          await loadDataRef.current({ sym: targetSym, res, cfg, quiet: true, autoFetch: false, syncIntel: true });
           if (activeSymbolRef.current !== targetSym) return;
           if (st.fetch_message && st.fetch_message.toLowerCase().includes('error')) {
             setBannerMsg(null);
@@ -305,23 +308,29 @@ export default function App() {
       cfg = settings,
       quiet = false,
       autoFetch = true,
+      syncIntel = false,
     }: {
       sym?: string;
       res?: Resolution;
       cfg?: DetectionSettings;
       quiet?: boolean;
       autoFetch?: boolean;
+      syncIntel?: boolean;
     } = {}) => {
       const reqId = ++reqSeqRef.current;
       if (!quiet) {
         stopPolling();
         setBannerMsg(`Loading ${sym} (${res})…`);
-        loadIntel(sym);
       }
 
       try {
         const data = await fetchCandles({ symbol: sym, resolution: res, auto_fetch: autoFetch, ...cfg });
         if (reqId !== reqSeqRef.current) return;
+
+        // Fetch ticker intelligence after /api/candles seeds daily_bars so Technicals, Beta & Footprint never race empty
+        if (!quiet || syncIntel) {
+          void loadIntel(sym);
+        }
 
         const list = data.candles || [];
         setCandles(list);
@@ -338,7 +347,7 @@ export default function App() {
           setStatusNote({ text: 'Lee-Ready + EMO + BVC active (zero ML)', tone: 'muted' });
         }
 
-        if (!quiet) {
+        if (!quiet || (syncIntel && !selectedBucketRef.current)) {
           const flagged = list.filter((c) => c.flagged);
           const tickBars = list.filter((c) => c.has_tick_data);
           const target = flagged.length
@@ -348,7 +357,7 @@ export default function App() {
               : null;
           if (target) {
             void openBucketDetail(target, sym, res, cfg);
-          } else {
+          } else if (!quiet) {
             setSelectedBucket(null);
             setBucketDetail(null);
           }
@@ -420,6 +429,8 @@ export default function App() {
       userSelectedSymRef.current = true;
       bootAbortRef.current?.abort();
       detailSeqRef.current += 1;
+      activeSymbolRef.current = clean;
+      selectedBucketRef.current = null;
       setSymbol(clean);
       setCandles([]);
       setIntel(null);
@@ -513,6 +524,7 @@ export default function App() {
           setTickers(defs.tickers);
           if (!userSelectedSymRef.current) {
             initSym = defs.tickers.includes('NVDA') ? 'NVDA' : defs.tickers[0];
+            activeSymbolRef.current = initSym;
             setSymbol(initSym);
           }
         }

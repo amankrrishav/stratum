@@ -101,7 +101,13 @@ export function AnalystsSection({ intel }: AnalystsSectionProps) {
       <SectionHeader
         num="03"
         title="Analyst Ratings & Price Targets"
-        badge={a.source === 'tipranks' ? 'TIPRANKS CONSENSUS' : 'ANALYST CONSENSUS'}
+        badge={
+          a.source === 'tipranks'
+            ? 'TIPRANKS CONSENSUS'
+            : a.source === 'nasdaq'
+              ? 'NASDAQ CONSENSUS'
+              : 'ANALYST CONSENSUS'
+        }
       />
 
       {/* Top 3-Column Bento */}

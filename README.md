@@ -23,9 +23,10 @@
   - Automated ingestion and SQLite indexing of official daily consolidated FINRA RegSHO Short Sale Volume files (`CNMSshvolYYYYMMDD.txt`), classifying `HIGH_SHORT_FLOW`, `RISING_SHORT`, `ELEVATED_EXEMPT`, `COVERING_DROP`, and `BALANCED`.
   - Absorption vs. distribution regime classifier (`classify_absorption_regime`: `BULLISH_ABSORPTION`, `BEARISH_DISTRIBUTION`, `SHORT_HEDGING_DOMINANCE`, `MOMENTUM_ACCUMULATION`, `MOMENTUM_DISTRIBUTION`, `BALANCED_FLOW`), net dollar delta, and 5-day time-decayed dark pool POC clusters.
 
-- **Official SEC EDGAR XBRL Fundamentals & Intelligence ([sec_edgar.py](backend/sec_edgar.py), [intelligence.py](backend/intelligence.py)):**
-  - Direct SEC EDGAR `CompanyFacts` XBRL & `Submissions` parser computing TTM GAAP income statements (including Q4 derivation from FY YTD), margins, balance sheet metrics, diluted EPS history, shares outstanding, and realized rolling Beta vs. `SPY` — with zero fabricated fallback constants.
-  - Combines TipRanks consensus targets, Nasdaq earnings forecasts, technical oscillators/MAs/pivots, and macro benchmarks (`SPX`, `NDX`, `RUT`, `VIX`, `US10Y`).
+- **Official SEC EDGAR XBRL Fundamentals & Unified Nasdaq Intelligence ([sec_edgar.py](backend/sec_edgar.py), [intelligence.py](backend/intelligence.py)):**
+  - Direct SEC EDGAR `CompanyFacts` XBRL (`us-gaap`, `dei`, and `ifrs-full` fallback for foreign private issuers) & `Submissions` parser computing TTM GAAP income statements (including Q4 derivation from FY YTD), margins, balance sheet metrics, diluted EPS history, shares outstanding, and realized rolling Beta vs. `SPY` — with zero fabricated fallback constants and timeout-safe caching.
+  - Pooled HTTP/1.1 Nasdaq API aggregation across analyst targets/ratings (`consensusOverview`, covering brokerage coverage), chronological newest-first `earnings-forecast` + `earnings-surprise`, PEG/forward P/E, institutional holdings, FINRA/Nasdaq short interest, and financial statements with per-endpoint 7-day SQLite stale-while-error retention.
+  - Combines Yahoo `query1`/`query2` quote failover, Alpaca `/v1beta1/news` wire headlines, version-stamped local recalculation (`cache.symbol_version`) eliminating stale partial renders across technicals/dark-pool footprint, and macro benchmarks (`SPX`, `NDX`, `RUT`, `VIX`, `US10Y`).
 
 - **Multi-Ticker Scanner, SSE Streaming & Persistent SQLite WAL ([scanner.py](backend/scanner.py), [cache.py](backend/cache.py), [main.py](backend/main.py)):**
   - **Watchlist Anomaly Scanner (`GET /api/scanner?mode=watchlist`):** Ranks watchlist & cached symbols on a deterministic 0–100 anomaly score combining TOD Z-scores, absorption regimes, ISO sweeps, OEX%, RVOL, and FINRA short ratios.
@@ -40,7 +41,7 @@
 | `GET` | `/api/health` | Service status, configured feed (`delayed_sip`), and organization metadata |
 | `GET` | `/api/candles` | Time-bucketed OHLCV, TOD Z-scores, EMO/BVC flow classification (`1m`/`1h`/`1d`/`1w`/`1M`/`1Y`) |
 | `GET` | `/api/trades` | Bucket print inspector with NBBO quote matching, late/retail tags, and 90s clusters |
-| `GET` | `/api/ticker-intel` | 8-section telemetry payload (SEC EDGAR, FINRA RegSHO, TipRanks, Nasdaq, Technicals, News) |
+| `GET` | `/api/ticker-intel` | 8-section telemetry payload (SEC EDGAR US-GAAP/IFRS, Nasdaq targets/earnings/holdings/short interest, FINRA RegSHO, Technicals, Alpaca/Yahoo News) |
 | `GET` | `/api/scanner` | Watchlist dark pool scanner & market-wide FINRA RegSHO movers |
 | `POST` | `/api/scanner/warm` | Priority-aware background watchlist hydration queue |
 | `GET` | `/api/stream/status` | Server-Sent Events stream for single-ticker SIP hydration |

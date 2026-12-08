@@ -575,6 +575,60 @@ def test_fetch_recent_days_reports_preempted_when_priority_switches(tmp_path: Pa
     assert res["dates_fetched"] == []
 
 
+def test_get_macro_benchmarks_falls_back_to_query2_on_429(tmp_path: Path):
+    from unittest.mock import patch
+
+    cfg = Settings(alpaca_api_key="", alpaca_secret_key="", cache_dir=tmp_path / "macro")
+    cache = CacheStore(cfg.db_path)
+    fetcher = AlpacaFetcher(cfg, cache)
+
+    class _Resp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._d = data
+
+        def json(self):
+            return self._d
+
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, params=None):
+            if "query1.finance.yahoo.com" in url:
+                return _Resp(429, {})
+            return _Resp(
+                200,
+                {
+                    "chart": {
+                        "result": [
+                            {
+                                "meta": {
+                                    "exchangeTimezoneName": "America/New_York",
+                                    "regularMarketPrice": 5850.0,
+                                    "regularMarketTime": 1796742000,
+                                },
+                                "timestamp": [1796655600, 1796742000],
+                                "indicators": {"quote": [{"close": [5800.0, 5850.0]}]},
+                            }
+                        ]
+                    }
+                },
+            )
+
+    with patch("backend.fetcher.httpx.Client", _Client):
+        out = fetcher.get_macro_benchmarks(ttl_seconds=0)
+    assert out["source"] == "live"
+    assert len(out["items"]) == 5
+    assert all(item["price"] == 5850.0 for item in out["items"])
+
+
 
 
 

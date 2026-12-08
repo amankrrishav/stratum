@@ -1100,22 +1100,31 @@ class AlpacaFetcher:
                 return self._macro_cache[1]
 
         fetched: dict[str, dict] = {}
-        headers = {"User-Agent": "Mozilla/5.0"}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/plain, */*",
+        }
 
         def _fetch_one(client: httpx.Client, spec: dict[str, str]) -> Optional[dict]:
-            try:
-                resp = client.get(
-                    f"https://query1.finance.yahoo.com/v8/finance/chart/{spec['symbol']}",
-                    params={"range": "5d", "interval": "1d"},
-                )
-                if resp.status_code == 200:
-                    return parse_yahoo_macro_quote(spec, resp.json())
-            except Exception as exc:
-                logger.debug("Macro quote fetch failed for %s: %s", spec["symbol"], exc)
+            for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+                try:
+                    resp = client.get(
+                        f"https://{host}/v8/finance/chart/{spec['symbol']}",
+                        params={"range": "5d", "interval": "1d"},
+                    )
+                    if resp.status_code == 200:
+                        parsed = parse_yahoo_macro_quote(spec, resp.json())
+                        if parsed is not None:
+                            return parsed
+                except Exception as exc:
+                    logger.debug("Macro quote fetch failed (%s %s): %s", host, spec["symbol"], exc)
             return None
 
         try:
-            with httpx.Client(timeout=4.5, headers=headers) as client:
+            with httpx.Client(timeout=httpx.Timeout(6.0, connect=2.5), headers=headers) as client:
                 with ThreadPoolExecutor(max_workers=len(MACRO_BENCHMARKS)) as pool:
                     for item in pool.map(lambda s: _fetch_one(client, s), MACRO_BENCHMARKS):
                         if item is not None:
@@ -1176,39 +1185,87 @@ class AlpacaFetcher:
             if cached_mem and (now_mono - cached_mem[0]) < ttl_seconds:
                 return cached_mem[1]
 
-        headers = {"User-Agent": "Mozilla/5.0"}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/plain, */*",
+        }
         chart_json: Optional[dict] = None
         search_json: Optional[dict] = None
 
-        def _get_chart(client: httpx.Client) -> Optional[dict]:
+        def _get_with_hosts(client: httpx.Client, path: str, params: dict) -> Optional[dict]:
+            for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+                try:
+                    r = client.get(f"https://{host}{path}", params=params)
+                    if r.status_code == 200:
+                        data = r.json()
+                        if isinstance(data, dict) and data:
+                            return data
+                except Exception as exc:
+                    logger.debug("Yahoo fetch failed (%s%s): %s", host, path, exc)
+            return None
+
+        def _get_alpaca_news(client: httpx.Client) -> list[dict]:
+            if not (self.is_configured and self.settings.alpaca_api_key and self.settings.alpaca_secret_key):
+                return []
             try:
                 r = client.get(
-                    f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-                    params={"range": "5d", "interval": "1d"},
+                    "https://data.alpaca.markets/v1beta1/news",
+                    params={"symbols": sym, "limit": 6},
+                    headers={
+                        "APCA-API-KEY-ID": self.settings.alpaca_api_key,
+                        "APCA-API-SECRET-KEY": self.settings.alpaca_secret_key,
+                    },
                 )
-                return r.json() if r.status_code == 200 else None
+                if r.status_code != 200:
+                    return []
+                items: list[dict] = []
+                for n in (r.json().get("news") or [])[:6]:
+                    title = str(n.get("headline") or "").strip()
+                    if not title:
+                        continue
+                    pub_ts: Optional[int] = None
+                    if n.get("created_at"):
+                        try:
+                            pub_ts = int(parse_ts_ns(str(n["created_at"])) // 1_000_000_000)
+                        except Exception:
+                            pub_ts = None
+                    items.append(
+                        {
+                            "title": title,
+                            "publisher": str(n.get("source") or "Market Wire"),
+                            "link": str(n.get("url") or ""),
+                            "published_at": pub_ts,
+                        }
+                    )
+                return items
             except Exception as exc:
-                logger.debug("Profile chart fetch failed for %s: %s", sym, exc)
-                return None
+                logger.debug("Alpaca news fetch failed for %s: %s", sym, exc)
+                return []
 
-        def _get_search(client: httpx.Client) -> Optional[dict]:
-            try:
-                r = client.get(
-                    "https://query1.finance.yahoo.com/v1/finance/search",
-                    params={"q": sym, "quotesCount": 4, "newsCount": 8},
-                )
-                return r.json() if r.status_code == 200 else None
-            except Exception as exc:
-                logger.debug("Profile search fetch failed for %s: %s", sym, exc)
-                return None
-
+        alpaca_news: list[dict] = []
         try:
-            with httpx.Client(timeout=4.5, headers=headers) as client:
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    f_chart = pool.submit(_get_chart, client)
-                    f_search = pool.submit(_get_search, client)
+            with httpx.Client(timeout=httpx.Timeout(6.0, connect=2.5), headers=headers) as client:
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    f_chart = pool.submit(
+                        _get_with_hosts,
+                        client,
+                        f"/v8/finance/chart/{sym}",
+                        {"range": "5d", "interval": "1d"},
+                    )
+                    f_search = pool.submit(
+                        _get_with_hosts,
+                        client,
+                        "/v1/finance/search",
+                        {"q": sym, "quotesCount": 4, "newsCount": 8},
+                    )
+                    f_news = pool.submit(_get_alpaca_news, client) if self.is_configured else None
                     chart_json = f_chart.result()
                     search_json = f_search.result()
+                    if f_news is not None:
+                        alpaca_news = f_news.result()
         except Exception as exc:
             logger.warning("Ticker profile batch fetch failed for %s: %s", sym, exc)
 
@@ -1217,14 +1274,23 @@ class AlpacaFetcher:
         persisted = self.cache.get_meta(meta_key, max_age_sec=86400 * 7) or {}
 
         if parsed is not None:
-            source = "live"
-            updated_at = int(time.time())
-            parsed["source"] = source
-            parsed["updated_at"] = updated_at
+            if not parsed.get("news") and alpaca_news:
+                parsed["news"] = alpaca_news
+            # Preserve non-empty persisted metadata/news if Yahoo search was transiently rate-limited
+            if isinstance(persisted, dict) and persisted:
+                for k in ("name", "exchange", "sector", "industry", "quote_type", "w52_high", "w52_low"):
+                    if not parsed.get(k) and persisted.get(k):
+                        parsed[k] = persisted[k]
+                if not parsed.get("news") and persisted.get("news"):
+                    parsed["news"] = persisted["news"]
+            parsed["source"] = "live"
+            parsed["updated_at"] = int(time.time())
             self.cache.set_meta(meta_key, parsed)
             payload = parsed
         elif persisted:
             payload = dict(persisted)
+            if alpaca_news:
+                payload["news"] = alpaca_news
             payload["source"] = "cached"
         else:
             payload = {
@@ -1243,8 +1309,8 @@ class AlpacaFetcher:
                 "day_volume": None,
                 "w52_high": None,
                 "w52_low": None,
-                "news": [],
-                "source": "unavailable",
+                "news": alpaca_news,
+                "source": "live" if alpaca_news else "unavailable",
                 "updated_at": int(time.time()),
             }
 

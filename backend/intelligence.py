@@ -1,5 +1,5 @@
-"""Stratum Quantitative Intelligence Engine: Technicals, TipRanks Analyst Ratings,
-Nasdaq Earnings & Financial Statements, Key Stats, and Executive Facts Synthesizer.
+"""Stratum Quantitative Intelligence Engine: Technicals, Nasdaq Analyst Consensus,
+Earnings & Financial Statements, SEC EDGAR GAAP, Key Stats, and Executive Facts Synthesizer.
 """
 
 from __future__ import annotations
@@ -71,7 +71,9 @@ def compute_technicals_suite(
             "summary_rating": "NEUTRAL",
             "summary_score": 0.5,
             "oscillators_rating": "NEUTRAL",
+            "oscillators_counts": {"buy": 0, "neutral": 0, "sell": 0},
             "moving_averages_rating": "NEUTRAL",
+            "moving_averages_counts": {"buy": 0, "sell": 0},
             "oscillators": [],
             "moving_averages": [],
             "pivots": {},
@@ -359,121 +361,102 @@ def compute_technicals_suite(
     }
 
 
-# ── 2. TIPRANKS & WALL STREET ANALYST INGESTION ────────────────────────────────
+# ── 2. WALL STREET ANALYST & NASDAQ FUNDAMENTAL INGESTION ─────────────────────
 
-def fetch_tipranks_analyst_data(symbol: str) -> dict[str, Any]:
-    """Fetch analyst price targets, consensus, rating breakdown, and company metadata."""
-    sym = symbol.upper().strip()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-    }
-    url = f"https://www.tipranks.com/api/stocks/getData/?name={sym}"
+_NASDAQ_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://www.nasdaq.com",
+    "Referer": "https://www.nasdaq.com/",
+}
+
+_NASDAQ_ENDPOINTS: dict[str, str] = {
+    "targetprice": "https://api.nasdaq.com/api/analyst/{sym}/targetprice",
+    "ratings": "https://api.nasdaq.com/api/analyst/{sym}/ratings",
+    "forecast": "https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast",
+    "peg": "https://api.nasdaq.com/api/analyst/{sym}/peg-ratio",
+    "surprise": "https://api.nasdaq.com/api/company/{sym}/earnings-surprise",
+    "profile": "https://api.nasdaq.com/api/company/{sym}/company-profile",
+    "inst": "https://api.nasdaq.com/api/company/{sym}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue&sortOrder=DESC",
+    "short": "https://api.nasdaq.com/api/quote/{sym}/short-interest?assetclass=stocks",
+    "summary": "https://api.nasdaq.com/api/quote/{sym}/summary?assetclass=stocks",
+    "financials": "https://api.nasdaq.com/api/company/{sym}/financials?frequency=1",
+}
+
+
+def _parse_num(val: Any) -> Optional[float]:
+    """Parse dollar, percentage, comma-formatted, or parenthesized negative numbers safely."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    s = str(val).strip()
+    if not s or s.upper() in ("N/A", "NA", "NONE", "NULL", "--", "—", "-"):
+        return None
+    neg = s.startswith("(") and s.endswith(")")
+    if neg:
+        s = s[1:-1].strip()
+    cleaned = s.replace("$", "").replace(",", "").replace("%", "").strip()
     try:
-        with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as client:
-            r = client.get(url)
-            if r.status_code == 200:
-                d = r.json()
-                return _parse_tipranks_payload(sym, d)
-    except Exception as exc:
-        logger.debug("TipRanks fetch failed for %s: %s", sym, exc)
-
-    return _fallback_analyst_data(sym)
+        f = float(cleaned)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return -abs(f) if neg else f
 
 
-def _parse_tipranks_payload(sym: str, d: dict) -> dict[str, Any]:
-    if not isinstance(d, dict):
-        return _fallback_analyst_data(sym)
+def _parse_pos(val: Any) -> Optional[float]:
+    f = _parse_num(val)
+    return f if (f is not None and f > 0.0) else None
 
-    pt_consensus = d.get("ptConsensus") or []
-    target_data = pt_consensus[0] if pt_consensus and isinstance(pt_consensus, list) else {}
-    raw_avg = float(target_data.get("priceTarget") or 0.0)
-    raw_high = float(target_data.get("high") or 0.0)
-    raw_low = float(target_data.get("low") or 0.0)
-    avg_pt = raw_avg if raw_avg > 0.0 else None
-    high_pt = raw_high if raw_high > 0.0 else None
-    low_pt = raw_low if raw_low > 0.0 else None
 
-    cons_list = d.get("consensuses") or []
-    latest_cons = cons_list[0] if cons_list and isinstance(cons_list, list) else {}
-    n_buy = int(latest_cons.get("nB") or 0)
-    n_hold = int(latest_cons.get("nH") or 0)
-    n_sell = int(latest_cons.get("nS") or 0)
-    tot_ratings = n_buy + n_hold + n_sell
-    raw_rating = latest_cons.get("rating")
+def _parse_hi_lo(val: Any) -> tuple[Optional[float], Optional[float]]:
+    """Parse Nasdaq 'high/low' strings such as '$658.52/$188.22'."""
+    if not isinstance(val, str) or "/" not in val:
+        return None, None
+    parts = val.split("/", 1)
+    a, b = _parse_pos(parts[0]), _parse_pos(parts[1])
+    if a is None or b is None:
+        return None, None
+    return max(a, b), min(a, b)
 
-    rating_map = {
-        5: "STRONG BUY",
-        4: "MODERATE BUY",
-        3: "HOLD",
-        2: "MODERATE SELL",
-        1: "STRONG SELL",
+
+def _normalize_rating_label(raw: Any, score: Optional[float] = None) -> str:
+    txt = str(raw or "").strip().upper()
+    aliases = {
+        "STRONG BUY": "STRONG BUY",
+        "MODERATE BUY": "MODERATE BUY",
+        "BUY": "BUY",
+        "OUTPERFORM": "BUY",
+        "OVERWEIGHT": "BUY",
+        "HOLD": "HOLD",
+        "NEUTRAL": "HOLD",
+        "MARKET PERFORM": "HOLD",
+        "EQUAL-WEIGHT": "HOLD",
+        "MODERATE SELL": "MODERATE SELL",
+        "SELL": "SELL",
+        "UNDERPERFORM": "SELL",
+        "UNDERWEIGHT": "SELL",
+        "STRONG SELL": "STRONG SELL",
     }
-
-    # Recent Analysts Table
-    experts = d.get("experts") or []
-    analyst_rows = []
-    if isinstance(experts, list):
-        for exp in experts[:10]:
-            if not isinstance(exp, dict):
-                continue
-            name = exp.get("name") or exp.get("fullName")
-            firm = exp.get("firm") or exp.get("company")
-            if not name and not firm:
-                continue
-            rank_raw = (exp.get("rankings") or {}).get("stars") or exp.get("starRating")
-            rank_stars = round(float(rank_raw), 1) if rank_raw is not None else None
-            ratings = exp.get("ratings") or []
-            last_r = ratings[0] if ratings and isinstance(ratings, list) else {}
-            act_txt = str(last_r.get("action") or "Maintains").title()
-            r_str = str(last_r.get("rating") or "Hold").upper()
-            pt_val = float(last_r.get("priceTarget") or avg_pt or 0.0)
-            date_str = str(last_r.get("date") or "")[:10]
-            analyst_rows.append({
-                "analyst_name": name or "Analyst",
-                "firm": firm or "Research",
-                "stars": rank_stars,
-                "action": act_txt,
-                "rating": r_str,
-                "price_target": pt_val if pt_val > 0 else 0.0,
-                "date": date_str,
-            })
-
-    if tot_ratings == 0 and avg_pt is None and not analyst_rows:
-        return _fallback_analyst_data(sym)
-
-    consensus_txt = rating_map.get(int(raw_rating), "HOLD") if raw_rating is not None else "HOLD"
-    consensus_score = round(float(raw_rating), 1) if raw_rating is not None else None
-
-    # Company Leadership & Overview (never fabricate defaults when absent)
-    cdata = d.get("companyData") or {}
-    mkt_cap_raw = float(d.get("marketCap") or 0.0)
-    company_info = {
-        "sector": cdata.get("sector") or d.get("sectorID") or None,
-        "industry": cdata.get("industry") or None,
-        "ceo": cdata.get("ceo") or None,
-        "employees": cdata.get("employees") or None,
-        "website": cdata.get("website") or None,
-        "headquarters": cdata.get("companyAddress") or None,
-        "description": cdata.get("companyDescription") or d.get("description") or None,
-        "market_cap": mkt_cap_raw if mkt_cap_raw > 0 else None,
-    }
-
-    return {
-        "symbol": sym,
-        "consensus_rating": consensus_txt,
-        "consensus_score": consensus_score,
-        "price_target_avg": avg_pt,
-        "price_target_high": high_pt,
-        "price_target_low": low_pt,
-        "buy_count": n_buy,
-        "hold_count": n_hold,
-        "sell_count": n_sell,
-        "total_analysts": tot_ratings,
-        "analysts_table": analyst_rows,
-        "company_info": company_info,
-        "source": "tipranks",
-    }
+    if txt in aliases:
+        return aliases[txt]
+    if score is not None:
+        if score >= 4.4:
+            return "STRONG BUY"
+        if score >= 3.6:
+            return "BUY"
+        if score >= 2.6:
+            return "HOLD"
+        if score >= 1.8:
+            return "MODERATE SELL"
+        return "STRONG SELL"
+    return "UNAVAILABLE"
 
 
 def _fallback_analyst_data(sym: str) -> dict[str, Any]:
@@ -503,81 +486,403 @@ def _fallback_analyst_data(sym: str) -> dict[str, Any]:
     }
 
 
-# ── 3. NASDAQ EARNINGS & FINANCIAL STATEMENTS INGESTION ───────────────────────
+def _parse_tipranks_payload(sym: str, d: dict) -> dict[str, Any]:
+    """Parse legacy TipRanks payload dict (retained for unit tests and compatibility)."""
+    if not isinstance(d, dict):
+        return _fallback_analyst_data(sym)
 
-def fetch_nasdaq_earnings_and_financials(symbol: str) -> dict[str, Any]:
-    """Fetch earnings forecast, beat/miss history, and financial statements from Nasdaq."""
-    sym = symbol.upper().strip()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
+    pt_consensus = d.get("ptConsensus") or []
+    target_data = pt_consensus[0] if pt_consensus and isinstance(pt_consensus, list) else {}
+    avg_pt = _parse_pos(target_data.get("priceTarget"))
+    high_pt = _parse_pos(target_data.get("high"))
+    low_pt = _parse_pos(target_data.get("low"))
+
+    cons_list = d.get("consensuses") or []
+    latest_cons = cons_list[0] if cons_list and isinstance(cons_list, list) else {}
+    n_buy = int(latest_cons.get("nB") or 0)
+    n_hold = int(latest_cons.get("nH") or 0)
+    n_sell = int(latest_cons.get("nS") or 0)
+    tot_ratings = n_buy + n_hold + n_sell
+    raw_rating = latest_cons.get("rating")
+
+    rating_map = {5: "STRONG BUY", 4: "MODERATE BUY", 3: "HOLD", 2: "MODERATE SELL", 1: "STRONG SELL"}
+
+    experts = d.get("experts") or []
+    analyst_rows = []
+    if isinstance(experts, list):
+        for exp in experts[:10]:
+            if not isinstance(exp, dict):
+                continue
+            name = exp.get("name") or exp.get("fullName")
+            firm = exp.get("firm") or exp.get("company")
+            if not name and not firm:
+                continue
+            rank_raw = (exp.get("rankings") or {}).get("stars") or exp.get("starRating")
+            rank_stars = round(float(rank_raw), 1) if rank_raw is not None else None
+            ratings = exp.get("ratings") or []
+            last_r = ratings[0] if ratings and isinstance(ratings, list) else {}
+            pt_val = _parse_pos(last_r.get("priceTarget")) or avg_pt or 0.0
+            analyst_rows.append({
+                "analyst_name": name or "Analyst",
+                "firm": firm or "Research",
+                "stars": rank_stars,
+                "action": str(last_r.get("action") or "Maintains").title(),
+                "rating": str(last_r.get("rating") or "Hold").upper(),
+                "price_target": pt_val,
+                "date": str(last_r.get("date") or "")[:10],
+            })
+
+    if tot_ratings == 0 and avg_pt is None and not analyst_rows:
+        return _fallback_analyst_data(sym)
+
+    consensus_txt = rating_map.get(int(raw_rating), "HOLD") if raw_rating is not None else "HOLD"
+    consensus_score = round(float(raw_rating), 1) if raw_rating is not None else None
+
+    cdata = d.get("companyData") or {}
+    company_info = {
+        "sector": cdata.get("sector") or d.get("sectorID") or None,
+        "industry": cdata.get("industry") or None,
+        "ceo": cdata.get("ceo") or None,
+        "employees": cdata.get("employees") or None,
+        "website": cdata.get("website") or None,
+        "headquarters": cdata.get("companyAddress") or None,
+        "description": cdata.get("companyDescription") or d.get("description") or None,
+        "market_cap": _parse_pos(d.get("marketCap")),
     }
-    earn_data: Optional[dict] = None
-    fin_data: Optional[dict] = None
 
-    def _get_earn():
-        try:
-            with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as c:
-                res = c.get(f"https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast")
-                return res.json().get("data") if res.status_code == 200 else None
-        except Exception:
-            return None
-
-    def _get_fin():
-        try:
-            with httpx.Client(timeout=httpx.Timeout(3.5, connect=2.0), headers=headers) as c:
-                res = c.get(f"https://api.nasdaq.com/api/company/{sym}/financials?frequency=1")
-                return res.json().get("data") if res.status_code == 200 else None
-        except Exception:
-            return None
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_earn = pool.submit(_get_earn)
-        f_fin = pool.submit(_get_fin)
-        earn_data = f_earn.result()
-        fin_data = f_fin.result()
-
-    return _parse_nasdaq_payload(sym, earn_data, fin_data)
+    return {
+        "symbol": sym,
+        "consensus_rating": consensus_txt,
+        "consensus_score": consensus_score,
+        "price_target_avg": avg_pt,
+        "price_target_high": high_pt,
+        "price_target_low": low_pt,
+        "buy_count": n_buy,
+        "hold_count": n_hold,
+        "sell_count": n_sell,
+        "total_analysts": tot_ratings,
+        "analysts_table": analyst_rows,
+        "company_info": company_info,
+        "source": "tipranks",
+    }
 
 
-def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -> dict[str, Any]:
-    # Upcoming & historical earnings
+def fetch_tipranks_analyst_data(symbol: str) -> dict[str, Any]:
+    """Fetch analyst ratings via Nasdaq official API (TipRanks blocks bots with 403)."""
+    return fetch_nasdaq_comprehensive(None, symbol)["analyst"]
+
+
+def fetch_nasdaq_comprehensive(cache_store, symbol: str) -> dict[str, Any]:
+    """Fetch analyst consensus, targets, earnings, financials, holdings, short interest, and profile from Nasdaq.
+
+    Uses a single pooled HTTP/1.1 keep-alive client and merges live results with per-endpoint
+    7-day persisted SQLite fallbacks so transient errors on individual endpoints never blank sections.
+    """
+    sym = symbol.upper().strip()
+    meta_key = f"nasdaq_raw_v1_{sym}"
+    persisted: dict[str, Any] = {}
+    if cache_store is not None:
+        raw_cached = cache_store.get_meta(meta_key, max_age_sec=86400 * 7)
+        if isinstance(raw_cached, dict):
+            persisted = raw_cached
+
+    live: dict[str, Optional[dict]] = {}
+    limits = httpx.Limits(max_connections=8, max_keepalive_connections=6)
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(6.0, connect=2.5),
+            headers=_NASDAQ_HEADERS,
+            limits=limits,
+        ) as client:
+            def _get_one(url: str) -> Optional[dict]:
+                try:
+                    res = client.get(url)
+                    if res.status_code != 200:
+                        return None
+                    body = res.json()
+                    data = body.get("data") if isinstance(body, dict) else None
+                    return data if isinstance(data, dict) and data else None
+                except Exception:
+                    return None
+
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                futs = {
+                    key: pool.submit(_get_one, tmpl.format(sym=sym))
+                    for key, tmpl in _NASDAQ_ENDPOINTS.items()
+                }
+                for key, fut in futs.items():
+                    live[key] = fut.result()
+    except Exception as exc:
+        logger.debug("Nasdaq comprehensive batch error for %s: %s", sym, exc)
+
+    merged_raw: dict[str, Any] = {}
+    any_live = False
+    for key in _NASDAQ_ENDPOINTS:
+        val = live.get(key)
+        if isinstance(val, dict) and val:
+            merged_raw[key] = val
+            any_live = True
+        elif isinstance(persisted.get(key), dict) and persisted[key]:
+            merged_raw[key] = persisted[key]
+
+    if cache_store is not None and any_live:
+        cache_store.set_meta(meta_key, merged_raw)
+
+    return _parse_nasdaq_comprehensive(sym, merged_raw)
+
+
+def _parse_nasdaq_analyst(sym: str, raw: dict[str, Any]) -> dict[str, Any]:
+    tp = raw.get("targetprice") or {}
+    rat = raw.get("ratings") or {}
+    prof = raw.get("profile") or {}
+    summary = (raw.get("summary") or {}).get("summaryData") or {}
+
+    cons = tp.get("consensusOverview") or {}
+    one_yr = _parse_pos((summary.get("OneYrTarget") or {}).get("value"))
+    avg_pt = _parse_pos(cons.get("priceTarget")) or one_yr
+    high_pt = _parse_pos(cons.get("highPriceTarget"))
+    low_pt = _parse_pos(cons.get("lowPriceTarget"))
+
+    n_buy = int(cons.get("buy") or 0)
+    n_hold = int(cons.get("hold") or 0)
+    n_sell = int(cons.get("sell") or 0)
+    tot_ratings = n_buy + n_hold + n_sell
+
+    consensus_score: Optional[float] = None
+    if tot_ratings > 0:
+        consensus_score = round((5.0 * n_buy + 3.0 * n_hold + 1.0 * n_sell) / tot_ratings, 1)
+
+    consensus_txt = _normalize_rating_label(rat.get("meanRatingType"), consensus_score)
+
+    # Extract analyst count from ratingsSummary if consensusOverview had 0
+    if tot_ratings == 0 and isinstance(rat.get("ratingsSummary"), str):
+        m = re.search(r"(\d+)\s+analysts?", rat["ratingsSummary"], re.IGNORECASE)
+        if m:
+            tot_ratings = int(m.group(1))
+
+    # Upgrades/downgrades rows first, fallback to active covering brokerage list
+    analyst_rows: list[dict[str, Any]] = []
+    up_dn = rat.get("upgradesDowngrades")
+    if isinstance(up_dn, list) and up_dn:
+        for item in up_dn[:15]:
+            if not isinstance(item, dict):
+                continue
+            firm = str(item.get("firm") or item.get("company") or "Research").strip()
+            action = str(item.get("action") or "Maintains").strip().title()
+            rating = _normalize_rating_label(item.get("rating") or item.get("currentRating") or consensus_txt)
+            pt_val = _parse_pos(item.get("priceTarget"))
+            date_str = str(item.get("date") or "")[:10]
+            analyst_rows.append({
+                "analyst_name": str(item.get("analystName") or "Research Desk"),
+                "firm": firm,
+                "stars": None,
+                "action": action,
+                "rating": rating if rating != "UNAVAILABLE" else "HOLD",
+                "price_target": pt_val or 0.0,
+                "date": date_str,
+            })
+
+    if not analyst_rows:
+        brokers = rat.get("brokerNames")
+        if isinstance(brokers, list):
+            cov_rating = consensus_txt if consensus_txt != "UNAVAILABLE" else "HOLD"
+            for broker in brokers[:25]:
+                bname = str(broker or "").strip()
+                if not bname:
+                    continue
+                analyst_rows.append({
+                    "analyst_name": "Institutional Coverage",
+                    "firm": bname,
+                    "stars": None,
+                    "action": "Covers",
+                    "rating": cov_rating,
+                    "price_target": 0.0,
+                    "date": "Active",
+                })
+
+    if tot_ratings == 0 and len(analyst_rows) > 0:
+        tot_ratings = len(analyst_rows)
+
+    def _p_val(key: str) -> Optional[str]:
+        v = (prof.get(key) or {}).get("value") if isinstance(prof.get(key), dict) else None
+        s = str(v).strip() if v is not None else ""
+        return s if s and s.upper() not in ("N/A", "NONE", "NULL") else None
+
+    addr = _p_val("Address")
+    region = _p_val("Region")
+    company_info = {
+        "sector": _p_val("Sector") or ((summary.get("Sector") or {}).get("value") or None),
+        "industry": _p_val("Industry") or ((summary.get("Industry") or {}).get("value") or None),
+        "ceo": None,
+        "employees": None,
+        "website": _p_val("CompanyUrl"),
+        "headquarters": addr or region,
+        "description": _p_val("CompanyDescription"),
+        "market_cap": _parse_pos((summary.get("MarketCap") or {}).get("value")),
+    }
+
+    has_analyst = bool(avg_pt is not None or tot_ratings > 0 or analyst_rows or consensus_txt != "UNAVAILABLE")
+    return {
+        "symbol": sym,
+        "consensus_rating": consensus_txt if has_analyst else "UNAVAILABLE",
+        "consensus_score": consensus_score,
+        "price_target_avg": avg_pt,
+        "price_target_high": high_pt,
+        "price_target_low": low_pt,
+        "buy_count": n_buy,
+        "hold_count": n_hold,
+        "sell_count": n_sell,
+        "total_analysts": tot_ratings,
+        "analysts_table": analyst_rows,
+        "company_info": company_info,
+        "source": "nasdaq" if (has_analyst or any(company_info.values())) else "unavailable",
+    }
+
+
+def _parse_nasdaq_comprehensive(sym: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """Parse combined Nasdaq raw endpoint dict into analyst, earnings_fin, and market_stats."""
+    analyst = _parse_nasdaq_analyst(sym, raw)
+    forecast = raw.get("forecast")
+    surprise = raw.get("surprise")
+    fin = raw.get("financials")
+    earnings_fin = _parse_nasdaq_payload(sym, forecast, fin, surprise=surprise)
+
+    summary = (raw.get("summary") or {}).get("summaryData") or {}
+    peg_raw = raw.get("peg") or {}
+    inst_raw = raw.get("inst") or {}
+    short_raw = raw.get("short") or {}
+
+    # Forward P/E from Nasdaq Zacks per.peRatioChart first Estimates bar
+    pe_forward: Optional[float] = None
+    pe_chart = ((peg_raw.get("per") or {}).get("peRatioChart")) or []
+    if isinstance(pe_chart, list):
+        for pt in pe_chart:
+            if isinstance(pt, dict) and "estimate" in str(pt.get("x") or "").lower():
+                pe_forward = _parse_pos(pt.get("y"))
+                if pe_forward is not None:
+                    break
+
+    peg_ratio = _parse_pos((peg_raw.get("pegr") or {}).get("pegValue"))
+    div_yield_pct = _parse_num((summary.get("Yield") or {}).get("value"))
+
+    own_sum = inst_raw.get("ownershipSummary") or {}
+    inst_pct = _parse_num((own_sum.get("SharesOutstandingPCT") or {}).get("value"))
+    sh_millions = _parse_pos((own_sum.get("ShareoutstandingTotal") or {}).get("value"))
+    nasdaq_shares_out = round(sh_millions * 1_000_000.0) if sh_millions is not None else None
+
+    short_rows = (short_raw.get("shortInterestTable") or {}).get("rows") or []
+    latest_short = short_rows[0] if isinstance(short_rows, list) and short_rows else {}
+    short_interest = _parse_pos(latest_short.get("interest"))
+    days_to_cover = _parse_pos(latest_short.get("daysToCover"))
+
+    w52_hi, w52_lo = _parse_hi_lo((summary.get("FiftTwoWeekHighLow") or {}).get("value"))
+    day_hi, day_lo = _parse_hi_lo((summary.get("TodayHighLow") or {}).get("value"))
+
+    prof_raw = raw.get("profile") or {}
+    comp_name_val = (prof_raw.get("CompanyName") or {}).get("value") if isinstance(prof_raw.get("CompanyName"), dict) else None
+    comp_name = str(comp_name_val).strip() if comp_name_val else None
+
+    yr_rows = ((raw.get("forecast") or {}).get("yearlyForecast") or {}).get("rows") or []
+    fwd_annual_eps = _parse_pos(yr_rows[0].get("consensusEPSForecast")) if (isinstance(yr_rows, list) and yr_rows and isinstance(yr_rows[0], dict)) else None
+
+    market_stats = {
+        "company_name": comp_name,
+        "pe_forward": round(pe_forward, 2) if pe_forward is not None else None,
+        "forward_annual_eps": fwd_annual_eps,
+        "peg_ratio": round(peg_ratio, 2) if peg_ratio is not None else None,
+        "dividend_yield_pct": round(div_yield_pct, 2) if (div_yield_pct is not None and div_yield_pct >= 0) else None,
+        "institutional_ownership_pct": round(inst_pct, 2) if (inst_pct is not None and 0.0 <= inst_pct <= 150.0) else None,
+        "shares_outstanding": nasdaq_shares_out,
+        "short_interest": short_interest,
+        "days_to_cover": round(days_to_cover, 2) if days_to_cover is not None else None,
+        "market_cap": _parse_pos((summary.get("MarketCap") or {}).get("value")),
+        "w52_high": w52_hi,
+        "w52_low": w52_lo,
+        "day_high": day_hi,
+        "day_low": day_lo,
+        "day_volume": _parse_pos((summary.get("ShareVolume") or {}).get("value")),
+        "prev_close": _parse_pos((summary.get("PreviousClose") or {}).get("value")),
+        "exchange": ((summary.get("Exchange") or {}).get("value") or None),
+        "sector": ((summary.get("Sector") or {}).get("value") or None),
+        "industry": ((summary.get("Industry") or {}).get("value") or None),
+    }
+
+    return {
+        "analyst": analyst,
+        "earnings_fin": earnings_fin,
+        "market_stats": market_stats,
+    }
+
+
+def fetch_nasdaq_earnings_and_financials(symbol: str, cache_store=None) -> dict[str, Any]:
+    """Fetch earnings forecast, surprise actuals, and financial statements from Nasdaq."""
+    return fetch_nasdaq_comprehensive(cache_store, symbol)["earnings_fin"]
+
+
+def _parse_nasdaq_payload(
+    sym: str,
+    earn: Optional[dict],
+    fin: Optional[dict],
+    surprise: Optional[dict] = None,
+) -> dict[str, Any]:
     upcoming_date = "Upcoming (Check IR)"
-    upcoming_eps_est = None
-    history_quarters = []
+    upcoming_eps_est: Optional[float] = None
+    future_rows: list[dict[str, Any]] = []
+    past_rows: list[dict[str, Any]] = []
 
     if earn and isinstance(earn, dict):
         q_forecast = earn.get("quarterlyForecast") or {}
         rows = q_forecast.get("rows") or []
         if rows and isinstance(rows, list):
             first = rows[0]
-            upcoming_date = first.get("fiscalEnd") or "Upcoming"
-            try:
-                upcoming_eps_est = float(str(first.get("consensusEPSForecast") or "").replace("$", ""))
-            except Exception:
-                upcoming_eps_est = None
+            upcoming_date = str(first.get("fiscalEnd") or "Upcoming")
+            upcoming_eps_est = _parse_num(first.get("consensusEPSForecast"))
 
-            # Historical quarters
-            for r in rows[1:9]:
+            # Up to 3 nearest future estimates; reversed so newest (furthest) is top in newest-first order
+            for r in reversed(rows[:3]):
                 q_label = str(r.get("fiscalEnd") or "")
-                cons_str = str(r.get("consensusEPSForecast") or "").replace("$", "")
-                no_est = str(r.get("noOfEsts") or "—")
-                try:
-                    c_float = float(cons_str)
-                except Exception:
-                    c_float = None
-                history_quarters.append({
+                no_est = r.get("noOfEstimates") if r.get("noOfEstimates") is not None else r.get("noOfEsts")
+                future_rows.append({
                     "fiscal_quarter": q_label,
                     "report_date": q_label,
-                    "eps_est": c_float,
-                    "eps_actual": None, # Will populate if surprise available
+                    "eps_est": _parse_num(r.get("consensusEPSForecast")),
+                    "eps_actual": None,
                     "eps_surprise": None,
                     "eps_surprise_pct": None,
-                    "no_of_estimates": no_est,
+                    "no_of_estimates": str(no_est) if no_est is not None else "—",
                 })
 
-    # Financial statements
-    income_metrics = {
+    if surprise and isinstance(surprise, dict):
+        s_rows = (surprise.get("earningsSurpriseTable") or {}).get("rows") or []
+        if isinstance(s_rows, list):
+            for r in s_rows[:8]:
+                if not isinstance(r, dict):
+                    continue
+                q_label = str(r.get("fiscalQtrEnd") or "")
+                rep_date = str(r.get("dateReported") or q_label)
+                est_val = _parse_num(r.get("consensusForecast"))
+                act_val = _parse_num(r.get("eps"))
+                pct_val = _parse_num(r.get("percentageSurprise"))
+                surp_val = round(act_val - est_val, 2) if (act_val is not None and est_val is not None) else None
+                past_rows.append({
+                    "fiscal_quarter": q_label,
+                    "report_date": rep_date,
+                    "eps_est": est_val,
+                    "eps_actual": act_val,
+                    "eps_surprise": surp_val,
+                    "eps_surprise_pct": pct_val,
+                    "no_of_estimates": "Reported",
+                })
+
+    # Combine newest-first: future estimates above recent reported actuals (dedup by quarter label)
+    seen_q: set[str] = {str(r.get("fiscal_quarter") or "").strip().lower() for r in past_rows if r.get("fiscal_quarter")}
+    history_quarters = [
+        r for r in future_rows
+        if str(r.get("fiscal_quarter") or "").strip().lower() not in seen_q
+    ] + past_rows
+
+    # Financial statements (in thousands on Nasdaq tables)
+    income_metrics: dict[str, Optional[float]] = {
         "total_revenue": None,
         "gross_profit": None,
         "operating_income": None,
@@ -586,7 +891,7 @@ def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -
         "operating_margin_pct": None,
         "net_margin_pct": None,
     }
-    balance_metrics = {
+    balance_metrics: dict[str, Optional[float]] = {
         "cash_and_equivalents": None,
         "total_debt": None,
         "total_assets": None,
@@ -595,15 +900,13 @@ def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -
     }
 
     if fin and isinstance(fin, dict):
-        inc_table = fin.get("incomeStatementTable") or {}
-        inc_rows = inc_table.get("rows") or []
+        inc_rows = (fin.get("incomeStatementTable") or {}).get("rows") or []
         for r in inc_rows:
             label = str(r.get("value1") or "").lower()
-            val_str = str(r.get("value2") or "").replace("$", "").replace(",", "")
-            try:
-                v = float(val_str) * 1000.0  # Nasdaq tables usually report in thousands
-            except Exception:
-                v = None
+            raw_v = _parse_num(r.get("value2"))
+            v = raw_v * 1000.0 if raw_v is not None else None
+            if v is None:
+                continue
             if "total revenue" in label and income_metrics["total_revenue"] is None:
                 income_metrics["total_revenue"] = v
             elif "gross profit" in label and income_metrics["gross_profit"] is None:
@@ -613,7 +916,6 @@ def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -
             elif "net income" in label and income_metrics["net_income"] is None:
                 income_metrics["net_income"] = v
 
-        # Calculate margins
         rev = income_metrics["total_revenue"]
         if rev and rev > 0:
             if income_metrics["gross_profit"] is not None:
@@ -622,6 +924,30 @@ def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -
                 income_metrics["operating_margin_pct"] = round((income_metrics["operating_income"] / rev) * 100.0, 2)
             if income_metrics["net_income"] is not None:
                 income_metrics["net_margin_pct"] = round((income_metrics["net_income"] / rev) * 100.0, 2)
+
+        bs_rows = (fin.get("balanceSheetTable") or {}).get("rows") or []
+        short_debt: Optional[float] = None
+        long_debt: Optional[float] = None
+        for r in bs_rows:
+            label = str(r.get("value1") or "").strip().lower()
+            raw_v = _parse_num(r.get("value2"))
+            v = raw_v * 1000.0 if raw_v is not None else None
+            if v is None:
+                continue
+            if label == "cash and cash equivalents" and balance_metrics["cash_and_equivalents"] is None:
+                balance_metrics["cash_and_equivalents"] = v
+            elif label == "total assets" and balance_metrics["total_assets"] is None:
+                balance_metrics["total_assets"] = v
+            elif label == "total liabilities" and balance_metrics["total_liabilities"] is None:
+                balance_metrics["total_liabilities"] = v
+            elif ("total equity" in label or "stockholders equity" in label or "stockholders' equity" in label) and balance_metrics["stockholders_equity"] is None:
+                balance_metrics["stockholders_equity"] = v
+            elif ("short-term debt" in label or "short-term borrowings" in label) and short_debt is None:
+                short_debt = v
+            elif label == "long-term debt" and long_debt is None:
+                long_debt = v
+        if short_debt is not None or long_debt is not None:
+            balance_metrics["total_debt"] = float(short_debt or 0.0) + float(long_debt or 0.0)
 
     return {
         "upcoming_earnings": {
@@ -632,7 +958,7 @@ def _parse_nasdaq_payload(sym: str, earn: Optional[dict], fin: Optional[dict]) -
         "earnings_history": history_quarters,
         "income_statement": income_metrics,
         "balance_sheet": balance_metrics,
-        "source": "nasdaq" if (earn or fin) else "unavailable",
+        "source": "nasdaq" if (earn or fin or surprise) else "unavailable",
     }
 
 
@@ -717,15 +1043,16 @@ def synthesize_key_facts(
             })
 
     # 4. Technical Indicator & Trend Alignment
-    tech_rating = technicals.get("summary_rating") or "NEUTRAL"
-    ma_rating = technicals.get("moving_averages_rating") or "NEUTRAL"
-    tech_type = "up" if "BUY" in tech_rating else "dn" if "SELL" in tech_rating else "flat"
-    facts.append({
-        "tag": "TECHNICAL VERDICT",
-        "type": tech_type,
-        "headline": f"Quantitative Technical Score: {tech_rating}.",
-        "detail": f"Moving average alignment indicates {ma_rating}. Price is positioned relative to multi-timeframe moving averages and volume-weighted baselines.",
-    })
+    if technicals.get("oscillators"):
+        tech_rating = technicals.get("summary_rating") or "NEUTRAL"
+        ma_rating = technicals.get("moving_averages_rating") or "NEUTRAL"
+        tech_type = "up" if "BUY" in tech_rating else "dn" if "SELL" in tech_rating else "flat"
+        facts.append({
+            "tag": "TECHNICAL VERDICT",
+            "type": tech_type,
+            "headline": f"Quantitative Technical Score: {tech_rating}.",
+            "detail": f"Moving average alignment indicates {ma_rating}. Price is positioned relative to multi-timeframe moving averages and volume-weighted baselines.",
+        })
 
     # 5. Wall Street Consensus Target
     avg_pt = analyst.get("price_target_avg")
@@ -787,11 +1114,13 @@ def aggregate_exhaustive_key_stats(
     footprint: dict[str, Any],
     sec_data: Optional[dict[str, Any]] = None,
     beta_val: Optional[float] = None,
+    market_stats: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Compile verifiable TradingView / institutional financial stats (zero fabricated defaults)."""
     p = profile
     cinfo = analyst.get("company_info") or {}
     sec = sec_data or {}
+    ms = market_stats or {}
     sec_inc = sec.get("income_statement") or {}
     nas_inc = earnings_fin.get("income_statement") or {}
 
@@ -808,18 +1137,19 @@ def aggregate_exhaustive_key_stats(
     net_mgn = _pick(sec_inc.get("net_margin_pct"), nas_inc.get("net_margin_pct"))
 
     bs = sec.get("balance_sheet") or {}
-    cash = bs.get("cash_and_equivalents")
-    total_debt = bs.get("total_debt")
-    equity = bs.get("stockholders_equity")
-    assets = bs.get("total_assets")
+    nas_bs = earnings_fin.get("balance_sheet") or {}
+    cash = _pick(bs.get("cash_and_equivalents"), nas_bs.get("cash_and_equivalents"))
+    total_debt = _pick(bs.get("total_debt"), nas_bs.get("total_debt"))
+    equity = _pick(bs.get("stockholders_equity"), nas_bs.get("stockholders_equity"))
+    assets = _pick(bs.get("total_assets"), nas_bs.get("total_assets"))
 
-    shares_out = sec.get("shares_outstanding")
+    shares_out = _pick(sec.get("shares_outstanding"), ms.get("shares_outstanding"))
     eps_ttm = sec.get("eps_ttm")
     if eps_ttm is None and net_inc is not None and shares_out and shares_out > 0:
         eps_ttm = round(net_inc / shares_out, 2)
 
     raw_cap = (shares_out * spot_price) if (shares_out and spot_price and spot_price > 0) else None
-    mkt_cap = raw_cap if raw_cap else (cinfo.get("market_cap") or None)
+    mkt_cap = raw_cap if raw_cap else _pick(ms.get("market_cap"), cinfo.get("market_cap"))
     if mkt_cap is not None and mkt_cap <= 0:
         mkt_cap = None
 
@@ -828,16 +1158,22 @@ def aggregate_exhaustive_key_stats(
         ev = mkt_cap + float(total_debt or 0.0) - float(cash or 0.0)
 
     pe_trailing = round(spot_price / eps_ttm, 2) if (spot_price and spot_price > 0 and eps_ttm and eps_ttm > 0) else None
+    pe_forward = ms.get("pe_forward")
+    if pe_forward is None and spot_price and spot_price > 0:
+        fwd_yr_eps = ms.get("forward_annual_eps")
+        if fwd_yr_eps and fwd_yr_eps > 0:
+            pe_forward = round(spot_price / fwd_yr_eps, 2)
+
     price_to_sales = round(mkt_cap / total_rev, 2) if (mkt_cap and total_rev and total_rev > 0) else None
     price_to_book = round(mkt_cap / equity, 2) if (mkt_cap and equity and equity > 0) else None
     ev_to_revenue = round(ev / total_rev, 2) if (ev and total_rev and total_rev > 0) else None
     roe_pct = round((net_inc / equity) * 100.0, 2) if (net_inc is not None and equity and equity > 0) else None
     roa_pct = round((net_inc / assets) * 100.0, 2) if (net_inc is not None and assets and assets > 0) else None
 
-    day_high = p.get("day_high")
-    day_low = p.get("day_low")
-    w52_high = _pick(p.get("w52_high"), footprint.get("w52_high"))
-    w52_low = _pick(p.get("w52_low"), footprint.get("w52_low"))
+    day_high = _pick(p.get("day_high"), ms.get("day_high"))
+    day_low = _pick(p.get("day_low"), ms.get("day_low"))
+    w52_high = _pick(p.get("w52_high"), footprint.get("w52_high"), ms.get("w52_high"))
+    w52_low = _pick(p.get("w52_low"), footprint.get("w52_low"), ms.get("w52_low"))
 
     day_range_pct = 50.0
     if day_high and day_low and spot_price and day_high > day_low:
@@ -847,7 +1183,7 @@ def aggregate_exhaustive_key_stats(
     if w52_high and w52_low and spot_price and w52_high > w52_low:
         w52_range_pct = round(max(0.0, min(100.0, ((spot_price - w52_low) / (w52_high - w52_low)) * 100.0)), 1)
 
-    day_vol = p.get("day_volume")
+    day_vol = _pick(p.get("day_volume"), ms.get("day_volume"))
     adv_vol = _pick(p.get("adv_vol_20d"), footprint.get("adv_vol_20d"))
     adv_dlr = _pick(p.get("adv_dollars_20d"), footprint.get("adv_dollars_20d"))
     vwap = _pick(p.get("vwap"), footprint.get("vwap"))
@@ -863,8 +1199,8 @@ def aggregate_exhaustive_key_stats(
             "market_cap": mkt_cap,
             "enterprise_value": ev,
             "pe_trailing": pe_trailing,
-            "pe_forward": None,
-            "peg_ratio": None,
+            "pe_forward": pe_forward,
+            "peg_ratio": ms.get("peg_ratio"),
             "price_to_sales": price_to_sales,
             "price_to_book": price_to_book,
             "ev_to_ebitda": None,
@@ -878,17 +1214,17 @@ def aggregate_exhaustive_key_stats(
             "net_margin_pct": net_mgn,
             "roe_pct": roe_pct,
             "roa_pct": roa_pct,
-            "dividend_yield_pct": None,
+            "dividend_yield_pct": ms.get("dividend_yield_pct"),
         },
         "share_structure": {
             "shares_outstanding": shares_out,
             "public_float": None,
             "float_pct": None,
-            "institutional_ownership_pct": None,
+            "institutional_ownership_pct": ms.get("institutional_ownership_pct"),
             "insider_ownership_pct": None,
-            "short_interest": None,
+            "short_interest": ms.get("short_interest"),
             "short_percent_of_float": None,
-            "days_to_cover": None,
+            "days_to_cover": ms.get("days_to_cover"),
             "beta_5y": beta_val,
         },
         "trading_liquidity": {
@@ -912,14 +1248,18 @@ def aggregate_exhaustive_key_stats(
 
 class IntelligenceService:
     """Manages multi-source financial intelligence hydration, automated background
-    freshness checks, and sub-10ms cached API responses.
+    freshness checks, and version-aware sub-10ms cached API responses.
     """
+
+    _CACHE_KEY_PREFIX = "ticker_intel_v3_"
+    _SOURCES_KEY_PREFIX = "intel_sources_v3_"
 
     def __init__(self, cache_store, fetcher):
         self.cache = cache_store
         self.fetcher = fetcher
         self._lock = threading.Lock()
-        self._mem_cache: dict[str, tuple[float, dict]] = {}
+        self._mem_cache: dict[str, tuple[float, tuple, dict[str, Any]]] = {}
+        self._raw_sources: dict[str, dict[str, Any]] = {}
         self._active_symbols: set[str] = {"NVDA", "AAPL", "MSFT", "TSLA", "SPY", "QQQ"}
         self._stop_event = threading.Event()
         self._bg_thread = threading.Thread(target=self._background_daemon, daemon=True)
@@ -928,11 +1268,41 @@ class IntelligenceService:
     def stop(self) -> None:
         self._stop_event.set()
 
-    def _set_mem_cache(self, sym: str, ts_mono: float, payload: dict[str, Any]) -> None:
+    def _ver_stamp(self, sym: str) -> tuple:
+        return (self.cache.symbol_version(sym), self.cache.symbol_version("SPY"))
+
+    def _db_state(self, sym: str) -> dict[str, int]:
+        st = self.cache.get_symbol_stats(sym)
+        spy_st = self.cache.get_symbol_stats("SPY") if sym != "SPY" else st
+        return {
+            "bars": st.get("daily_bars_count", 0),
+            "buckets": st.get("minute_buckets_count", 0),
+            "prints": st.get("oex_prints_count", 0),
+            "spy_bars": spy_st.get("daily_bars_count", 0),
+        }
+
+    def _set_mem_cache(
+        self,
+        sym: str,
+        ts_mono: float,
+        ver_stamp: tuple,
+        payload: dict[str, Any],
+        sources: Optional[dict[str, Any]] = None,
+    ) -> None:
         if len(self._mem_cache) >= 64 and sym not in self._mem_cache:
             oldest = min(self._mem_cache, key=lambda k: self._mem_cache[k][0])
             self._mem_cache.pop(oldest, None)
-        self._mem_cache[sym] = (ts_mono, payload)
+            self._raw_sources.pop(oldest, None)
+        self._mem_cache[sym] = (ts_mono, ver_stamp, payload)
+        if sources is not None:
+            self._raw_sources[sym] = sources
+
+    def _store_persisted(self, sym: str, intel: dict[str, Any], sources: dict[str, Any]) -> None:
+        self.cache.set_meta(
+            f"{self._CACHE_KEY_PREFIX}{sym}",
+            {"db_state": self._db_state(sym), "payload": intel},
+        )
+        self.cache.set_meta(f"{self._SOURCES_KEY_PREFIX}{sym}", sources)
 
     def register_active_symbol(self, symbol: str) -> None:
         sym = symbol.upper().strip()
@@ -943,61 +1313,130 @@ class IntelligenceService:
         sym = symbol.upper().strip()
         self.register_active_symbol(sym)
         now_mono = time.monotonic()
+        cur_ver = self._ver_stamp(sym)
 
-        # Check in-memory fast cache
+        # Fast in-memory check; if local SQLite bars/buckets updated since build, recompute locally in <15ms
         with self._lock:
             cached = self._mem_cache.get(sym)
-            if not force_refresh and cached and (now_mono - cached[0]) < 60:
-                return cached[1]
+            sources = self._raw_sources.get(sym)
+        if not force_refresh and cached and (now_mono - cached[0]) < 60:
+            if cached[1] == cur_ver:
+                return cached[2]
+            if sources is not None:
+                intel = self._assemble_intelligence(sym, sources)
+                self._store_persisted(sym, intel, sources)
+                with self._lock:
+                    self._set_mem_cache(sym, now_mono, cur_ver, intel, sources)
+                return intel
 
-        # Check SQLite persistent meta cache
-        cache_key = f"ticker_intel_v2_{sym}"
-        persisted = self.cache.get_meta(cache_key, max_age_sec=300)
-        if not force_refresh and persisted:
-            with self._lock:
-                self._set_mem_cache(sym, now_mono, persisted)
-            return persisted
+        # Check SQLite persistent meta cache (ignoring expired or mismatched local DB state)
+        if not force_refresh:
+            persisted_wrap = self.cache.get_meta(f"{self._CACHE_KEY_PREFIX}{sym}", max_age_sec=300)
+            if isinstance(persisted_wrap, dict) and isinstance(persisted_wrap.get("payload"), dict):
+                persisted_payload = persisted_wrap["payload"]
+                persisted_db_state = persisted_wrap.get("db_state")
+                cur_db_state = self._db_state(sym)
+                if persisted_db_state == cur_db_state:
+                    with self._lock:
+                        self._set_mem_cache(sym, now_mono, cur_ver, persisted_payload)
+                    return persisted_payload
+                # Recompute Technicals/DarkPool/Beta locally against persisted upstream sources
+                persisted_src = self.cache.get_meta(f"{self._SOURCES_KEY_PREFIX}{sym}", max_age_sec=300)
+                if isinstance(persisted_src, dict):
+                    intel = self._assemble_intelligence(sym, persisted_src)
+                    self._store_persisted(sym, intel, persisted_src)
+                    with self._lock:
+                        self._set_mem_cache(sym, now_mono, cur_ver, intel, persisted_src)
+                    return intel
 
-        # Hydrate live and store
-        intel = self._build_intelligence(sym)
-        self.cache.set_meta(cache_key, intel)
+        # Full hydration (also seeds daily_bars in parallel when Alpaca is configured)
+        intel, fresh_sources = self._build_intelligence(sym)
+        self._store_persisted(sym, intel, fresh_sources)
         with self._lock:
-            self._set_mem_cache(sym, now_mono, intel)
+            self._set_mem_cache(sym, time.monotonic(), self._ver_stamp(sym), intel, fresh_sources)
         return intel
 
-    def _build_intelligence(self, sym: str) -> dict[str, Any]:
-        """Aggregate all components in parallel with SEC EDGAR primary GAAP & FINRA RegSHO data."""
-        with ThreadPoolExecutor(max_workers=5) as pool:
+    def _fetcher_configured(self) -> bool:
+        attr = getattr(self.fetcher, "is_configured", False)
+        return bool(attr() if callable(attr) else attr)
+
+    def _build_intelligence(self, sym: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Aggregate all components in parallel while ensuring daily_bars are seeded first."""
+        now_sec = int(time.time())
+        has_sym_bars = bool(self.cache.get_daily_bars(sym, now_sec - 86400 * 30, now_sec + 86400))
+        has_spy_bars = sym == "SPY" or bool(self.cache.get_daily_bars("SPY", now_sec - 86400 * 30, now_sec + 86400))
+        can_seed = self._fetcher_configured() and hasattr(self.fetcher, "fetch_daily_bars")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
             f_profile = pool.submit(self.fetcher.get_ticker_profile, sym)
-            f_analyst = pool.submit(fetch_tipranks_analyst_data, sym)
-            f_earn_fin = pool.submit(fetch_nasdaq_earnings_and_financials, sym)
+            f_nasdaq = pool.submit(fetch_nasdaq_comprehensive, self.cache, sym)
             f_sec = pool.submit(fetch_sec_edgar_fundamentals, self.cache, sym)
             f_short = pool.submit(summarize_finra_short_volume, self.cache, sym)
+            f_seed_sym = pool.submit(self.fetcher.fetch_daily_bars, sym) if (can_seed and not has_sym_bars) else None
+            f_seed_spy = pool.submit(self.fetcher.fetch_daily_bars, "SPY") if (can_seed and not has_spy_bars) else None
+
+            if f_seed_sym is not None:
+                try:
+                    f_seed_sym.result()
+                except Exception as exc:
+                    logger.debug("Daily bars seed skipped for %s: %s", sym, exc)
+            if f_seed_spy is not None:
+                try:
+                    f_seed_spy.result()
+                except Exception as exc:
+                    logger.debug("SPY daily bars seed skipped: %s", exc)
 
             profile = f_profile.result()
-            spot_price = profile.get("price")
+            nasdaq = f_nasdaq.result()
+            sec_data = f_sec.result()
             short_data = f_short.result()
 
-            from backend.bucketer import summarize_ticker_footprint
-            footprint = summarize_ticker_footprint(
-                self.cache,
-                sym,
-                spot_price=spot_price,
-                short_vol_pct=short_data.get("short_vol_pct"),
-            )
-            footprint["finra_short_volume"] = short_data
+        sources = {
+            "profile": profile,
+            "nasdaq": nasdaq,
+            "sec_data": sec_data,
+            "short_data": short_data,
+        }
+        return self._assemble_intelligence(sym, sources), sources
 
-            now_sec = int(time.time())
-            dbars = self.cache.get_daily_bars(sym, 0, now_sec + 86400)
-            spy_bars = self.cache.get_daily_bars("SPY", 0, now_sec + 86400) if sym != "SPY" else []
-            beta_val = 1.0 if sym == "SPY" else _compute_beta_vs_benchmark(dbars, spy_bars)
-            technicals = compute_technicals_suite(dbars, spot_price=spot_price)
+    def _assemble_intelligence(self, sym: str, sources: dict[str, Any]) -> dict[str, Any]:
+        """Combine upstream sources with latest local SQLite bars, buckets, and OEX prints."""
+        profile = sources.get("profile") or {}
+        nasdaq = sources.get("nasdaq") or {}
+        analyst = nasdaq.get("analyst") or _fallback_analyst_data(sym)
+        earnings_fin = nasdaq.get("earnings_fin") or _parse_nasdaq_payload(sym, None, None)
+        market_stats = nasdaq.get("market_stats") or {}
+        sec_data = sources.get("sec_data") or {}
+        short_data = sources.get("short_data") or {}
 
-            analyst = f_analyst.result()
-            earnings_fin = f_earn_fin.result()
-            sec_data = f_sec.result()
+        now_sec = int(time.time())
+        dbars = self.cache.get_daily_bars(sym, 0, now_sec + 86400)
+        spy_bars = self.cache.get_daily_bars("SPY", 0, now_sec + 86400) if sym != "SPY" else []
 
-        # Blend SEC EDGAR GAAP financials & EPS actuals cleanly
+        spot_price = profile.get("price")
+        if spot_price is None:
+            spot_price = (dbars[-1]["close"] if dbars else None) or market_stats.get("prev_close")
+        prev_close = profile.get("prev_close") or market_stats.get("prev_close") or (dbars[-2]["close"] if len(dbars) >= 2 else None)
+
+        change = profile.get("change")
+        change_pct = profile.get("change_pct")
+        if change is None and spot_price is not None and prev_close not in (None, 0.0):
+            change = round(float(spot_price) - float(prev_close), 4)
+            change_pct = round((change / float(prev_close)) * 100.0, 2)
+
+        from backend.bucketer import summarize_ticker_footprint
+        footprint = summarize_ticker_footprint(
+            self.cache,
+            sym,
+            spot_price=spot_price,
+            short_vol_pct=short_data.get("short_vol_pct"),
+        )
+        footprint["finra_short_volume"] = short_data
+
+        beta_val = 1.0 if sym == "SPY" else _compute_beta_vs_benchmark(dbars, spy_bars)
+        technicals = compute_technicals_suite(dbars, spot_price=spot_price)
+
+        # Blend SEC EDGAR GAAP financials & Nasdaq fallback cleanly
         sec_inc = sec_data.get("income_statement") or {}
         nas_inc = earnings_fin.get("income_statement") or {}
         merged_inc = {
@@ -1017,7 +1456,6 @@ class IntelligenceService:
         if nas_hist and any(r.get("eps_actual") is not None for r in nas_hist):
             merged_hist = nas_hist
         elif nas_hist and sec_hist:
-            # Combine upcoming Wall Street estimates with reported SEC GAAP quarterly actuals
             seen_labels: set[str] = set()
             merged_hist = []
             for row in nas_hist[:4]:
@@ -1041,29 +1479,35 @@ class IntelligenceService:
             "ceo": analyst_cinfo.get("ceo"),
             "employees": analyst_cinfo.get("employees"),
             "website": analyst_cinfo.get("website") or sec_data.get("website"),
-            "headquarters": analyst_cinfo.get("headquarters") or sec_data.get("headquarters"),
+            "headquarters": sec_data.get("headquarters") or analyst_cinfo.get("headquarters"),
             "description": analyst_cinfo.get("description"),
-            "market_cap": analyst_cinfo.get("market_cap"),
+            "market_cap": market_stats.get("market_cap") or analyst_cinfo.get("market_cap"),
         }
 
-        # 4. Key facts synthesis
+        day_vol = profile.get("day_volume") or market_stats.get("day_volume") or (dbars[-1]["volume"] if dbars else None)
+        day_high = profile.get("day_high") or market_stats.get("day_high")
+        day_low = profile.get("day_low") or market_stats.get("day_low")
+        adv_vol = footprint.get("adv_vol_20d")
+        rvol = profile.get("rvol")
+        if rvol is None and day_vol is not None and adv_vol and adv_vol > 0:
+            rvol = round(float(day_vol) / float(adv_vol), 2)
+
         facts = synthesize_key_facts(
             symbol=sym,
             spot_price=spot_price,
-            prev_close=profile.get("prev_close"),
-            change=profile.get("change"),
-            change_pct=profile.get("change_pct"),
-            day_high=profile.get("day_high"),
-            day_low=profile.get("day_low"),
-            day_volume=profile.get("day_volume"),
-            adv_vol_20d=footprint.get("adv_vol_20d"),
-            rvol=profile.get("rvol"),
+            prev_close=prev_close,
+            change=change,
+            change_pct=change_pct,
+            day_high=day_high,
+            day_low=day_low,
+            day_volume=day_vol,
+            adv_vol_20d=adv_vol,
+            rvol=rvol,
             footprint=footprint,
             technicals=technicals,
             analyst=analyst,
         )
 
-        # 5. Verifiable key stats
         key_stats = aggregate_exhaustive_key_stats(
             symbol=sym,
             spot_price=spot_price,
@@ -1073,18 +1517,19 @@ class IntelligenceService:
             footprint=footprint,
             sec_data=sec_data,
             beta_val=beta_val,
+            market_stats=market_stats,
         )
 
         return {
             "symbol": sym,
-            "name": profile.get("name") or sec_data.get("entity_name") or sym,
-            "exchange": profile.get("exchange") or sec_data.get("exchange") or "US",
+            "name": profile.get("name") or sec_data.get("entity_name") or market_stats.get("company_name") or sym,
+            "exchange": profile.get("exchange") or market_stats.get("exchange") or sec_data.get("exchange") or "US",
             "sector": merged_company["sector"] or "US Equity",
             "industry": merged_company["industry"] or "Market",
             "spot_price": spot_price,
-            "prev_close": profile.get("prev_close"),
-            "change": profile.get("change"),
-            "change_pct": profile.get("change_pct"),
+            "prev_close": prev_close,
+            "change": change,
+            "change_pct": change_pct,
             "key_facts": facts,
             "key_stats": key_stats,
             "analyst_ratings": analyst,
@@ -1096,7 +1541,7 @@ class IntelligenceService:
             "financials": merged_inc,
             "company_profile": merged_company,
             "news": profile.get("news") or [],
-            "source": profile.get("source") or sec_data.get("source") or "live",
+            "source": profile.get("source") or analyst.get("source") or sec_data.get("source") or "live",
             "updated_at": int(time.time()),
         }
 
@@ -1108,7 +1553,7 @@ class IntelligenceService:
             try:
                 symbols = list(self._active_symbols)
                 now_mono = time.monotonic()
-                for sym in symbols[:8]:  # Refresh top active symbols
+                for sym in symbols[:8]:
                     if self._stop_event.is_set():
                         return
                     with self._lock:
@@ -1116,11 +1561,10 @@ class IntelligenceService:
                     if cached and (now_mono - cached[0]) < 120:
                         continue
                     try:
-                        intel = self._build_intelligence(sym)
-                        cache_key = f"ticker_intel_v2_{sym}"
-                        self.cache.set_meta(cache_key, intel)
+                        intel, sources = self._build_intelligence(sym)
+                        self._store_persisted(sym, intel, sources)
                         with self._lock:
-                            self._set_mem_cache(sym, time.monotonic(), intel)
+                            self._set_mem_cache(sym, time.monotonic(), self._ver_stamp(sym), intel, sources)
                     except Exception as e:
                         logger.debug("Background intel refresh error for %s: %s", sym, e)
                     if self._stop_event.wait(2):

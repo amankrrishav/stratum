@@ -370,7 +370,10 @@ def create_app(cfg: Optional[Settings] = None) -> FastAPI:
         if fetcher.is_configured and auto_fetch:
             stats = cache.get_symbol_stats(sym)
             need_daily = stats["daily_bars_count"] == 0
-            need_intraday = resolution in ("1m", "1h") and not cache.get_intraday_bars(sym, 0, 2**50)
+            recent_intraday_cutoff = int(time.time()) - 7 * 86400
+            need_intraday = resolution in ("1m", "1h") and not cache.get_intraday_bars(
+                sym, recent_intraday_cutoff, 2**50
+            )
             if need_daily or need_intraday:
                 seed_errors: list[str] = []
                 with ThreadPoolExecutor(max_workers=2) as pool:

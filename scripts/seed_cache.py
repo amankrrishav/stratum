@@ -27,18 +27,21 @@ def main() -> int:
         return 1
 
     cache = CacheStore(settings.db_path)
-    fetcher = AlpacaFetcher(settings, cache)
+    try:
+        fetcher = AlpacaFetcher(settings, cache)
 
-    for sym in args.tickers:
-        sym = sym.upper().strip()
-        print(f"==> Seeding {sym} ({args.days} day(s))...")
-        res = fetcher.fetch_recent_days(sym, days=args.days, force=args.force)
-        print(
-            f"    dates={res['dates_fetched']} trades={res['trades_processed']:,} "
-            f"oex_stored={res['oex_prints_stored']:,}"
-        )
-    print("Done.")
-    return 0
+        for sym in args.tickers:
+            sym = sym.upper().strip()
+            print(f"==> Seeding {sym} ({args.days} day(s))...")
+            res = fetcher.fetch_recent_days(sym, days=args.days, force=args.force)
+            print(
+                f"    dates={res['dates_fetched']} trades={res['trades_processed']:,} "
+                f"oex_stored={res['oex_prints_stored']:,}"
+            )
+        print("Done.")
+        return 0
+    finally:
+        cache.close()
 
 
 if __name__ == "__main__":

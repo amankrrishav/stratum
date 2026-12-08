@@ -62,6 +62,21 @@ EQUITY_TAGS = (
 )
 ASSET_TAGS = ("Assets",)
 
+# IFRS fallback tags for foreign private issuers (20-F / 6-K filers)
+IFRS_REVENUE_TAGS = ("Revenue", "RevenueFromContractsWithCustomers")
+IFRS_COST_OF_REV_TAGS = ("CostOfSales",)
+IFRS_GROSS_PROFIT_TAGS = ("GrossProfit",)
+IFRS_OP_INC_TAGS = ("ProfitLossFromOperatingActivities",)
+IFRS_NET_INC_TAGS = ("ProfitLoss", "ProfitLossAttributableToOwnersOfParent")
+IFRS_EPS_DILUTED_TAGS = ("DilutedEarningsLossPerShare",)
+IFRS_EPS_BASIC_TAGS = ("BasicEarningsLossPerShare",)
+IFRS_CASH_TAGS = ("CashAndCashEquivalents",)
+IFRS_EQUITY_TAGS = ("Equity", "EquityAttributableToOwnersOfParent")
+IFRS_ASSET_TAGS = ("Assets",)
+IFRS_DEBT_NONCURRENT_TAGS = ("NoncurrentFinancialLiabilities", "NoncurrentLeaseLiabilities")
+IFRS_DEBT_CURRENT_TAGS = ("CurrentFinancialLiabilities", "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings")
+IFRS_SHARES_TAGS = ("NumberOfSharesIssued", "WeightedAverageNumberOfOrdinaryShares")
+
 
 def _parse_iso_date(s: Optional[str]) -> Optional[date]:
     if not s:
@@ -111,13 +126,28 @@ def _extract_latest_instant(
         return None
 
 
+def _extract_instant_with_fallback(
+    facts: dict[str, Any],
+    us_tags: tuple[str, ...],
+    unit: str,
+    ifrs_tags: tuple[str, ...] = (),
+) -> Optional[float]:
+    val = _extract_latest_instant(facts, "us-gaap", us_tags, unit)
+    if val is None and ifrs_tags:
+        val = _extract_latest_instant(facts, "ifrs-full", ifrs_tags, unit)
+    return val
+
+
 def _extract_quarterly_flow(
     facts: dict[str, Any],
     tags: tuple[str, ...],
     unit: str = "USD",
+    ifrs_tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Reconstruct discrete single-quarter series (end_date -> dict) plus latest annual FY fallback."""
     entries = _collect_unit_entries(facts, "us-gaap", tags, unit)
+    if not entries and ifrs_tags:
+        entries = _collect_unit_entries(facts, "ifrs-full", ifrs_tags, unit)
     if not entries:
         return {"quarters": [], "annual_latest": None}
 
@@ -225,18 +255,18 @@ def parse_sec_company_facts(
     sym = symbol.upper().strip()
     facts = (facts_json or {}).get("facts") or {}
 
-    rev_flow = _extract_quarterly_flow(facts, REVENUE_TAGS, "USD")
-    gp_flow = _extract_quarterly_flow(facts, GROSS_PROFIT_TAGS, "USD")
-    op_flow = _extract_quarterly_flow(facts, OPERATING_INC_TAGS, "USD")
-    ni_flow = _extract_quarterly_flow(facts, NET_INC_TAGS, "USD")
-    eps_flow = _extract_quarterly_flow(facts, EPS_DILUTED_TAGS, "USD/shares")
+    rev_flow = _extract_quarterly_flow(facts, REVENUE_TAGS, "USD", IFRS_REVENUE_TAGS)
+    gp_flow = _extract_quarterly_flow(facts, GROSS_PROFIT_TAGS, "USD", IFRS_GROSS_PROFIT_TAGS)
+    op_flow = _extract_quarterly_flow(facts, OPERATING_INC_TAGS, "USD", IFRS_OP_INC_TAGS)
+    ni_flow = _extract_quarterly_flow(facts, NET_INC_TAGS, "USD", IFRS_NET_INC_TAGS)
+    eps_flow = _extract_quarterly_flow(facts, EPS_DILUTED_TAGS, "USD/shares", IFRS_EPS_DILUTED_TAGS)
     if not (eps_flow.get("quarters") or eps_flow.get("annual_latest")):
-        eps_flow = _extract_quarterly_flow(facts, EPS_BASIC_TAGS, "USD/shares")
+        eps_flow = _extract_quarterly_flow(facts, EPS_BASIC_TAGS, "USD/shares", IFRS_EPS_BASIC_TAGS)
 
     rev_ttm = _compute_ttm(rev_flow)
     gp_ttm = _compute_ttm(gp_flow)
     if gp_ttm is None and rev_ttm is not None:
-        cost_flow = _extract_quarterly_flow(facts, COST_OF_REV_TAGS, "USD")
+        cost_flow = _extract_quarterly_flow(facts, COST_OF_REV_TAGS, "USD", IFRS_COST_OF_REV_TAGS)
         cost_ttm = _compute_ttm(cost_flow)
         if cost_ttm is not None:
             gp_ttm = round(rev_ttm - cost_ttm, 2)
@@ -249,19 +279,19 @@ def parse_sec_company_facts(
     operating_margin_pct = round((op_ttm / rev_ttm) * 100.0, 2) if (rev_ttm and rev_ttm > 0 and op_ttm is not None) else None
     net_margin_pct = round((ni_ttm / rev_ttm) * 100.0, 2) if (rev_ttm and rev_ttm > 0 and ni_ttm is not None) else None
 
-    # Shares Outstanding (DEI latest first, GAAP fallback)
+    # Shares Outstanding (DEI latest first, then US-GAAP, then IFRS)
     shares_out = _extract_latest_instant(facts, "dei", SHARES_DEI_TAGS, "shares")
     if shares_out is None:
-        shares_out = _extract_latest_instant(facts, "us-gaap", SHARES_GAAP_TAGS, "shares")
+        shares_out = _extract_instant_with_fallback(facts, SHARES_GAAP_TAGS, "shares", IFRS_SHARES_TAGS)
 
-    cash = _extract_latest_instant(facts, "us-gaap", CASH_TAGS, "USD")
-    equity = _extract_latest_instant(facts, "us-gaap", EQUITY_TAGS, "USD")
-    assets = _extract_latest_instant(facts, "us-gaap", ASSET_TAGS, "USD")
+    cash = _extract_instant_with_fallback(facts, CASH_TAGS, "USD", IFRS_CASH_TAGS)
+    equity = _extract_instant_with_fallback(facts, EQUITY_TAGS, "USD", IFRS_EQUITY_TAGS)
+    assets = _extract_instant_with_fallback(facts, ASSET_TAGS, "USD", IFRS_ASSET_TAGS)
 
     total_debt = _extract_latest_instant(facts, "us-gaap", DEBT_TOTAL_TAGS, "USD")
     if total_debt is None:
-        nc = _extract_latest_instant(facts, "us-gaap", DEBT_NONCURRENT_TAGS, "USD") or 0.0
-        cur = _extract_latest_instant(facts, "us-gaap", DEBT_CURRENT_TAGS, "USD") or 0.0
+        nc = _extract_instant_with_fallback(facts, DEBT_NONCURRENT_TAGS, "USD", IFRS_DEBT_NONCURRENT_TAGS) or 0.0
+        cur = _extract_instant_with_fallback(facts, DEBT_CURRENT_TAGS, "USD", IFRS_DEBT_CURRENT_TAGS) or 0.0
         if nc > 0.0 or cur > 0.0:
             total_debt = nc + cur
 
@@ -347,7 +377,7 @@ def _load_cik_map(cache_store) -> dict[str, dict[str, str]]:
 
         mapping: dict[str, dict[str, str]] = {}
         try:
-            with httpx.Client(timeout=httpx.Timeout(6.0, connect=2.5), headers=SEC_HEADERS) as client:
+            with httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0), headers=SEC_HEADERS) as client:
                 res = client.get("https://www.sec.gov/files/company_tickers.json")
                 if res.status_code == 200:
                     raw = res.json()
@@ -373,10 +403,10 @@ def _load_cik_map(cache_store) -> dict[str, dict[str, str]]:
 def fetch_sec_edgar_fundamentals(cache_store, symbol: str) -> dict[str, Any]:
     """Fetch and cache parsed SEC EDGAR CompanyFacts & Submissions for `symbol`."""
     sym = symbol.upper().strip()
-    cache_key = f"sec_edgar_v1_{sym}"
+    cache_key = f"sec_edgar_v2_{sym}"
     if cache_store:
         cached = cache_store.get_meta(cache_key, max_age_sec=86400)
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and (cached.get("source") == "sec_edgar" or cached.get("is_non_filer")):
             return cached
 
     cik_map = _load_cik_map(cache_store)
@@ -384,7 +414,8 @@ def fetch_sec_edgar_fundamentals(cache_store, symbol: str) -> dict[str, Any]:
     if not entry:
         empty = parse_sec_company_facts(sym, None, None)
         if cache_store and cik_map:
-            # Cache ETF / non-filer miss for 1h so we don't repeatedly scan
+            # Cache confirmed ETF / non-filer miss so we don't repeatedly probe SEC
+            empty["is_non_filer"] = True
             cache_store.set_meta(cache_key, empty)
         return empty
 
@@ -394,7 +425,7 @@ def fetch_sec_edgar_fundamentals(cache_store, symbol: str) -> dict[str, Any]:
 
     def _get_json(url: str) -> Optional[dict[str, Any]]:
         try:
-            with httpx.Client(timeout=httpx.Timeout(6.0, connect=2.5), headers=SEC_HEADERS) as c:
+            with httpx.Client(timeout=httpx.Timeout(12.0, connect=3.0), headers=SEC_HEADERS) as c:
                 r = c.get(url)
                 return r.json() if r.status_code == 200 else None
         except Exception as exc:
@@ -408,6 +439,7 @@ def fetch_sec_edgar_fundamentals(cache_store, symbol: str) -> dict[str, Any]:
         subs_json = f_subs.result()
 
     parsed = parse_sec_company_facts(sym, facts_json, subs_json)
-    if cache_store and (facts_json or subs_json):
+    # Only persist to long-term cache when companyfacts downloaded (never cache partial timeouts for 24h)
+    if cache_store and facts_json:
         cache_store.set_meta(cache_key, parsed)
     return parsed
