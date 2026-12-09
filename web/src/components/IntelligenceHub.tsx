@@ -74,38 +74,53 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
   const chg = intel?.change ?? null;
   const chgPct = intel?.change_pct ?? null;
 
+  const secReady: Record<string, boolean> = {
+    'sec-stats': Boolean(intel?.key_stats?.valuation?.market_cap != null),
+    'sec-darkpool': Boolean(
+      (intel?.darkpool_footprint?.top_levels?.length ?? 0) > 0 ||
+        intel?.darkpool_footprint?.oex_pct_session != null ||
+        candles.some((c) => c.has_tick_data)
+    ),
+    'sec-analysts': Boolean((intel?.analyst_ratings?.total_analysts ?? 0) > 0 || intel?.analyst_ratings?.price_target_avg != null),
+    'sec-technicals': Boolean((intel?.technicals?.oscillators?.length ?? 0) > 0),
+    'sec-earnings': Boolean((intel?.earnings_history?.length ?? 0) > 0 || intel?.earnings?.consensus_eps_estimate != null),
+    'sec-financials': Boolean(intel?.financials?.total_revenue != null),
+    'sec-profile': Boolean(intel?.company_profile?.description || (intel?.key_facts?.length ?? 0) > 0),
+    'sec-news': Boolean((intel?.news?.length ?? 0) > 0),
+  };
+
   return (
     <div
       id="intelligence-hub"
-      className={cn('flex flex-col bg-zinc-950', embedded && 'border-t border-zinc-800')}
+      className={cn('flex flex-col bg-[#070b11]', embedded && 'border-t border-slate-800/80')}
     >
       {/* Header Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 bg-zinc-950 px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 bg-[#090e17] px-5 py-3.5">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-lg font-bold tracking-tight text-zinc-50">{intel?.symbol || symbol}</h1>
-            <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            <h1 className="text-lg font-bold tracking-tight text-white">{intel?.symbol || symbol}</h1>
+            <span className="rounded border border-slate-800 bg-[#0b111b] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
               {intel?.exchange || 'US'}
             </span>
-            <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            <span className="rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
               8-SECTION TELEMETRY
             </span>
           </div>
-          <div className="mt-0.5 text-xs text-zinc-400">
+          <div className="mt-0.5 text-xs text-slate-400">
             {intel?.name || symbol} · {intel?.sector || 'US Equity'} / {intel?.industry || 'Market'}
           </div>
         </div>
 
         <div className="text-right font-mono tabular-nums">
-          <div className="text-lg font-semibold text-zinc-50">{fmtPrice(spot)}</div>
+          <div className="text-lg font-semibold text-white">{fmtPrice(spot)}</div>
           {chg != null && chgPct != null ? (
-            <div className={cn('text-xs', chg >= 0 ? 'text-emerald-400' : 'text-red-400')}>
+            <div className={cn('text-xs font-medium', chg >= 0 ? 'text-emerald-400' : 'text-red-400')}>
               {chg >= 0 ? '+' : ''}
               {chg.toFixed(2)} ({chgPct >= 0 ? '+' : ''}
               {chgPct.toFixed(2)}%)
             </div>
           ) : (
-            <div className="text-xs text-zinc-500">—</div>
+            <div className="text-xs text-slate-500">—</div>
           )}
         </div>
       </div>
@@ -113,7 +128,7 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
       {/* Sticky 8-Section Jump Dock */}
       <nav
         aria-label="Intelligence Sections"
-        className="sticky top-12 z-30 flex items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/95 px-4 py-2 backdrop-blur"
+        className="sticky top-12 z-30 flex items-center justify-between gap-3 border-b border-slate-800/80 bg-[#070b11]/95 px-4 py-2 backdrop-blur-md"
       >
         <div className="flex items-center gap-1 overflow-x-auto">
           {SECTIONS.map((s) => (
@@ -122,13 +137,19 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
               type="button"
               onClick={() => jumpTo(s.id)}
               className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors',
+                'inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
                 activeSec === s.id
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
+                  ? 'border-sky-500/35 bg-sky-500/15 text-white'
+                  : 'border-transparent text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'
               )}
             >
-              <span className="font-mono text-[10px] text-zinc-500">{s.num}</span>
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  secReady[s.id] ? 'bg-emerald-400' : 'bg-slate-700'
+                )}
+              />
+              <span className="font-mono text-[10px] text-slate-500">{s.num}</span>
               <span>{s.label}</span>
             </button>
           ))}
@@ -138,7 +159,7 @@ export function IntelligenceHub({ symbol, intel, candles, embedded = false }: In
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+            className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-[#0b111b] px-2.5 py-1 font-mono text-[10px] text-sky-300 hover:border-sky-500/40 hover:text-white transition-colors"
           >
             <ArrowUp className="h-3 w-3" />
             <span>{embedded ? 'Chart' : 'Top'}</span>

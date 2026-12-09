@@ -6,13 +6,18 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export function sanitizeSymbol(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '').slice(0, 12);
+}
+
 export function fmtVol(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '—';
+  const sign = v < 0 ? '-' : '';
   const abs = Math.abs(v);
-  if (abs >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
-  return String(Math.round(v));
+  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}${Math.round(abs)}`;
 }
 
 export function fmtMoney(v: number | null | undefined): string {
@@ -26,9 +31,27 @@ export function fmtMoney(v: number | null | undefined): string {
   return `${sign}$${abs.toFixed(0)}`;
 }
 
+export function fmtSignedDollar(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v) || v === 0) return '—';
+  return `${v > 0 ? '+' : '-'}${fmtMoney(Math.abs(v))}`;
+}
+
 export function fmtPrice(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '—';
   return Math.abs(v) >= 10 ? `$${v.toFixed(2)}` : `$${v.toFixed(4)}`;
+}
+
+export function fmtRatio(v: number | null | undefined, suffix = 'x', digits = 1): string {
+  return v != null && Number.isFinite(v) && v !== 0 ? `${v.toFixed(digits)}${suffix}` : '—';
+}
+
+export function fmtPct(v: number | null | undefined, digits = 1): string {
+  return v != null && Number.isFinite(v) ? `${v.toFixed(digits)}%` : '—';
+}
+
+export function fmtSignedPct(v: number | null | undefined, digits = 2): string {
+  if (v == null || !Number.isFinite(v)) return '—';
+  return `${v >= 0 ? '+' : ''}${v.toFixed(digits)}%`;
 }
 
 export function fmtTsShort(sec: number, resolution: Resolution | string): string {
@@ -65,6 +88,23 @@ export function fmtAge(epochSec: number | null | undefined): string {
   if (diff < 3600) return `${Math.max(1, Math.floor(diff / 60))}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   return `${Math.floor(diff / 86400)}d ago`;
+}
+
+/** Build a normalized SVG polyline coordinate string for lightweight inline sparklines. */
+export function buildSparkPolyline(values: number[], width = 120, height = 34, pad = 3): string {
+  if (values.length < 2) return '';
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(1e-6, max - min);
+  const innerW = Math.max(1, width - pad * 2);
+  const innerH = Math.max(1, height - pad * 2);
+  return values
+    .map((v, idx) => {
+      const x = pad + (idx / (values.length - 1)) * innerW;
+      const y = pad + (1 - (v - min) / span) * innerH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
 }
 
 /** Fallback price-level clustering from tick-backed candles when profile top_levels is empty. */

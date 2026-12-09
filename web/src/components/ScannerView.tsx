@@ -10,8 +10,8 @@ import {
   subscribeScannerStream,
   warmScanner,
 } from '../api';
-import { cn, fmtMoney, fmtPrice, fmtVol } from '../lib/format';
-import { zincGridTheme } from '../lib/gridTheme';
+import { cn, fmtMoney, fmtPrice, fmtSignedDollar, fmtVol, sanitizeSymbol } from '../lib/format';
+import { stratumGridTheme } from '../lib/gridTheme';
 import type {
   CacheHealthResponse,
   DetectionSettings,
@@ -35,35 +35,34 @@ interface ScannerViewProps {
 const REGIME_BADGE: Record<string, { label: string; cls: string }> = {
   BULLISH_ABSORPTION: {
     label: 'BULLISH ABSORPTION',
-    cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+    cls: 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300',
   },
   BEARISH_DISTRIBUTION: {
     label: 'BEARISH DISTRIBUTION',
-    cls: 'border-red-500/40 bg-red-500/10 text-red-300',
+    cls: 'border-red-500/40 bg-red-500/12 text-red-300',
   },
   SHORT_HEDGING_DOMINANCE: {
     label: 'SHORT HEDGING',
-    cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+    cls: 'border-amber-500/40 bg-amber-500/12 text-amber-300',
   },
   MOMENTUM_ACCUMULATION: {
     label: 'ACCUMULATION',
-    cls: 'border-emerald-500/30 bg-emerald-500/5 text-emerald-400',
+    cls: 'border-emerald-500/30 bg-emerald-500/8 text-emerald-400',
   },
   MOMENTUM_DISTRIBUTION: {
     label: 'DISTRIBUTION',
-    cls: 'border-red-500/30 bg-red-500/5 text-red-400',
+    cls: 'border-red-500/30 bg-red-500/8 text-red-400',
   },
   BALANCED_FLOW: {
     label: 'BALANCED',
-    cls: 'border-zinc-700 bg-zinc-900 text-zinc-400',
+    cls: 'border-slate-700 bg-slate-900 text-slate-400',
   },
 };
 
-function fmtSignedDollar(v: number | null | undefined): string {
-  if (v == null || Number.isNaN(v) || v === 0) return '—';
-  const sign = v > 0 ? '+' : '-';
-  return `${sign}${fmtMoney(Math.abs(v))}`;
-}
+const QUICK_PRESETS: Array<{ label: string; syms: string[] }> = [
+  { label: 'Mega Tech', syms: ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'TSLA'] },
+  { label: 'AI & Semis', syms: ['NVDA', 'AMD', 'AVGO', 'MU', 'SMCI', 'TSM', 'NBIS'] },
+];
 
 export function ScannerView({
   activeSymbol,
@@ -91,6 +90,7 @@ export function ScannerView({
 
   const streamCleanupRef = useRef<(() => void) | null>(null);
   const scanSeqRef = useRef(0);
+  const scanAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const scanRes = resolution === '1m' || resolution === '1h' || resolution === '1d' ? resolution : '1h';
 
@@ -98,6 +98,7 @@ export function ScannerView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      scanAbortRef.current?.abort();
     };
   }, []);
 
@@ -110,7 +111,11 @@ export function ScannerView({
 
   const loadScanner = useCallback(async () => {
     const seq = ++scanSeqRef.current;
+    scanAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    scanAbortRef.current = ctrl;
     setLoading(true);
+
     try {
       if (mode === 'watchlist') {
         const res = await fetchWatchlistScanner({
@@ -119,18 +124,24 @@ export function ScannerView({
           symbols: customSymbols.length ? customSymbols : undefined,
           sort_by: sortBy,
           limit: 30,
+          signal: ctrl.signal,
         });
-        if (!mountedRef.current || seq !== scanSeqRef.current) return;
+        if (!mountedRef.current || seq !== scanSeqRef.current || ctrl.signal.aborted) return;
         setWatchlistRows(res.items || []);
         setWarmStatus(res.warm_status || null);
       } else {
-        const res = await fetchFinraMoversScanner({ min_total_vol: minFinraVol, limit: 40 });
-        if (!mountedRef.current || seq !== scanSeqRef.current) return;
+        const res = await fetchFinraMoversScanner({
+          min_total_vol: minFinraVol,
+          limit: 40,
+          signal: ctrl.signal,
+        });
+        if (!mountedRef.current || seq !== scanSeqRef.current || ctrl.signal.aborted) return;
         setFinraRows(res.items || []);
         setFinraDate(res.latest_date || null);
       }
       void loadCacheHealth();
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       if (mountedRef.current && seq === scanSeqRef.current) {
         setStatusMsg(`Scan error: ${(err as Error).message}`);
       }
@@ -223,7 +234,7 @@ export function ScannerView({
   const applyCustomSymbols = () => {
     const parsed = customInput
       .split(/[\s,;]+/)
-      .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, ''))
+      .map((s) => sanitizeSymbol(s))
       .filter(Boolean);
     setCustomSymbols([...new Set(parsed)]);
     setMode('watchlist');
@@ -240,7 +251,7 @@ export function ScannerView({
       {
         headerName: 'Ticker',
         field: 'symbol',
-        width: 90,
+        width: 92,
         cellRenderer: (p: { data?: ScannerWatchlistItem }) => {
           const r = p.data;
           if (!r) return null;
@@ -253,10 +264,10 @@ export function ScannerView({
                     ? 'bg-amber-400 animate-pulse'
                     : r.has_tick_data
                       ? 'bg-emerald-400'
-                      : 'bg-zinc-600'
+                      : 'bg-slate-600'
                 )}
               />
-              <span className={cn('font-mono font-bold', r.symbol === activeSymbol ? 'text-amber-300' : 'text-zinc-100')}>
+              <span className={cn('font-mono font-bold', r.symbol === activeSymbol ? 'text-sky-300' : 'text-white')}>
                 {r.symbol}
               </span>
             </div>
@@ -266,7 +277,7 @@ export function ScannerView({
       {
         headerName: 'Score',
         field: 'anomaly_score',
-        width: 82,
+        width: 80,
         type: 'rightAligned',
         cellRenderer: (p: { data?: ScannerWatchlistItem }) => {
           const s = p.data?.anomaly_score ?? 0;
@@ -274,22 +285,22 @@ export function ScannerView({
             s >= 55
               ? 'text-amber-300 font-bold'
               : s >= 30
-                ? 'text-emerald-300 font-semibold'
-                : 'text-zinc-400';
+                ? 'text-sky-300 font-semibold'
+                : 'text-slate-400';
           return <span className={cn('font-mono tabular-nums', cls)}>{s.toFixed(1)}</span>;
         },
       },
       {
         headerName: 'Spot / Chg',
         field: 'price',
-        width: 118,
+        width: 122,
         type: 'rightAligned',
         cellRenderer: (p: { data?: ScannerWatchlistItem }) => {
           const r = p.data;
           if (!r) return null;
           return (
             <div className="flex items-center justify-end gap-1.5 font-mono text-[11px] tabular-nums">
-              <span className="text-zinc-200">{fmtPrice(r.price)}</span>
+              <span className="text-slate-200">{fmtPrice(r.price)}</span>
               {r.change_pct != null && (
                 <span className={r.change_pct >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                   {r.change_pct >= 0 ? '+' : ''}
@@ -303,7 +314,7 @@ export function ScannerView({
       {
         headerName: 'Regime',
         field: 'absorption_signal',
-        width: 162,
+        width: 164,
         cellRenderer: (p: { data?: ScannerWatchlistItem }) => {
           const sig = p.data?.absorption_signal || 'BALANCED_FLOW';
           const cfg = REGIME_BADGE[sig] || REGIME_BADGE.BALANCED_FLOW;
@@ -326,7 +337,7 @@ export function ScannerView({
           const v = Number(p.value || 0);
           if (v > 0) return { color: '#4ade80', fontWeight: 600 };
           if (v < 0) return { color: '#f87171', fontWeight: 600 };
-          return { color: '#71717a', fontWeight: 400 };
+          return { color: '#64748b', fontWeight: 400 };
         },
       },
       {
@@ -338,7 +349,7 @@ export function ScannerView({
         cellStyle: (p) =>
           p.value != null && Number(p.value) >= 2.0
             ? { color: '#fbbf24', fontWeight: 600 }
-            : { color: '#a1a1aa', fontWeight: 400 },
+            : { color: '#94a3b8', fontWeight: 400 },
       },
       {
         headerName: 'OEX %',
@@ -350,13 +361,14 @@ export function ScannerView({
       {
         headerName: 'ISO Sweeps',
         field: 'iso_count',
-        width: 96,
+        width: 102,
         type: 'rightAligned',
         valueFormatter: (p) => {
           const r = p.data as ScannerWatchlistItem | undefined;
           if (!r || !r.iso_count) return '—';
           return `${r.iso_count} (${fmtMoney(r.iso_notional)})`;
         },
+        cellStyle: { color: '#a5b4fc' },
       },
       {
         headerName: 'RegSHO Short',
@@ -365,9 +377,9 @@ export function ScannerView({
         type: 'rightAligned',
         cellRenderer: (p: { data?: ScannerWatchlistItem }) => {
           const r = p.data;
-          if (!r || r.finra_short_pct == null) return <span className="text-zinc-600">—</span>;
+          if (!r || r.finra_short_pct == null) return <span className="text-slate-600">—</span>;
           const pct = r.finra_short_pct;
-          const cls = pct >= 55 ? 'text-red-400 font-semibold' : pct <= 40 ? 'text-emerald-400' : 'text-zinc-300';
+          const cls = pct >= 55 ? 'text-red-400 font-semibold' : pct <= 40 ? 'text-emerald-400' : 'text-slate-300';
           return <span className={cn('font-mono tabular-nums', cls)}>{pct.toFixed(1)}%</span>;
         },
       },
@@ -382,7 +394,7 @@ export function ScannerView({
           if (!r) return null;
           if (!r.signals?.length) {
             return (
-              <span className="font-mono text-[10px] text-zinc-600">
+              <span className="font-mono text-[10px] text-slate-600">
                 {r.has_tick_data ? 'Normal Flow' : 'Needs SIP Hydrate'}
               </span>
             );
@@ -392,7 +404,7 @@ export function ScannerView({
               {r.signals.map((tag) => (
                 <span
                   key={tag}
-                  className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 whitespace-nowrap"
+                  className="rounded border border-slate-700/80 bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 whitespace-nowrap"
                 >
                   {tag}
                 </span>
@@ -411,13 +423,13 @@ export function ScannerView({
         headerName: 'Ticker',
         field: 'symbol',
         width: 88,
-        cellClass: 'font-mono font-bold text-zinc-100',
+        cellClass: 'font-mono font-bold text-white',
       },
       {
         headerName: 'Security',
         field: 'name',
         width: 190,
-        cellClass: 'text-zinc-400 text-xs',
+        cellClass: 'text-slate-400 text-xs',
       },
       {
         headerName: 'Score',
@@ -425,7 +437,7 @@ export function ScannerView({
         width: 78,
         type: 'rightAligned',
         valueFormatter: (p) => Number(p.value || 0).toFixed(1),
-        cellStyle: { color: '#fbbf24', fontWeight: 600 },
+        cellStyle: { color: '#38bdf8', fontWeight: 600 },
       },
       {
         headerName: 'Short %',
@@ -436,7 +448,7 @@ export function ScannerView({
         cellStyle: (p) =>
           Number(p.value || 0) >= 55
             ? { color: '#f87171', fontWeight: 600 }
-            : { color: '#d4d4d8', fontWeight: 400 },
+            : { color: '#cbd5e1', fontWeight: 400 },
       },
       {
         headerName: '5D Avg',
@@ -479,12 +491,12 @@ export function ScannerView({
           const t = String(p.value || 'BALANCED');
           const cls =
             t === 'HIGH_SHORT_FLOW' || t === 'RISING_SHORT'
-              ? 'border-red-500/40 bg-red-500/10 text-red-300'
+              ? 'border-red-500/40 bg-red-500/12 text-red-300'
               : t === 'ELEVATED_EXEMPT'
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                ? 'border-amber-500/40 bg-amber-500/12 text-amber-300'
                 : t === 'COVERING_DROP'
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-400';
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400';
           return (
             <div className="flex items-center h-full">
               <span className={cn('rounded border px-1.5 py-0.5 font-mono text-[10px]', cls)}>
@@ -507,7 +519,7 @@ export function ScannerView({
               {tags.map((tag) => (
                 <span
                   key={tag}
-                  className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                  className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
                 >
                   {tag}
                 </span>
@@ -535,28 +547,28 @@ export function ScannerView({
   const printCount = cacheHealth?.table_counts?.oex_prints ?? 0;
 
   return (
-    <section className="flex flex-1 flex-col bg-zinc-950 min-h-0" aria-label="Dark Pool Anomaly Scanner">
+    <section className="flex flex-1 flex-col bg-[#070b11] min-h-0" aria-label="Dark Pool Anomaly Scanner">
       {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#090e17] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded border border-zinc-800 bg-zinc-900/70 p-0.5">
+          <div className="flex items-center rounded-lg border border-slate-800 bg-[#070b11] p-0.5">
             <button
               type="button"
               onClick={() => setMode('watchlist')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
-                mode === 'watchlist' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                mode === 'watchlist' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
               )}
             >
-              <Activity className="h-3.5 w-3.5 text-amber-400" />
+              <Activity className="h-3.5 w-3.5 text-sky-400" />
               Watchlist Dark Pool
             </button>
             <button
               type="button"
               onClick={() => setMode('finra_movers')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
-                mode === 'finra_movers' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                mode === 'finra_movers' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
               )}
             >
               <Flame className="h-3.5 w-3.5 text-red-400" />
@@ -574,16 +586,29 @@ export function ScannerView({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') applyCustomSymbols();
                   }}
-                  placeholder="Custom tickers: NVDA, AMD, SMCI..."
-                  className="h-7 w-52 rounded border border-zinc-800 bg-zinc-900 px-2.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+                  placeholder="Custom: NVDA, AMD, SMCI..."
+                  className="h-7 w-48 rounded-md border border-slate-800 bg-[#0b111b] px-2.5 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={applyCustomSymbols}
-                  className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2.5 text-[11px] font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
+                  className="h-7 rounded-md border border-slate-800 bg-[#0b111b] px-2.5 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white"
                 >
                   Scan
                 </button>
+                {QUICK_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => {
+                      setCustomInput(p.syms.join(', '));
+                      setCustomSymbols(p.syms);
+                    }}
+                    className="hidden xl:inline-flex h-7 items-center rounded-md border border-slate-800/80 bg-[#0b111b] px-2 text-[10px] text-slate-400 hover:border-sky-500/40 hover:text-sky-200"
+                  >
+                    {p.label}
+                  </button>
+                ))}
                 {customSymbols.length > 0 && (
                   <button
                     type="button"
@@ -591,7 +616,7 @@ export function ScannerView({
                       setCustomInput('');
                       setCustomSymbols([]);
                     }}
-                    className="h-7 rounded border border-zinc-800 px-2 text-[11px] text-zinc-400 hover:text-zinc-200"
+                    className="h-7 rounded-md border border-slate-800 px-2 text-[11px] text-slate-400 hover:text-slate-200"
                   >
                     Reset
                   </button>
@@ -602,7 +627,7 @@ export function ScannerView({
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortKey)}
                 aria-label="Sort scanner rows"
-                className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
+                className="h-7 rounded-md border border-slate-800 bg-[#0b111b] px-2 font-mono text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none"
               >
                 <option value="score">Sort: Anomaly Score</option>
                 <option value="z_score">Sort: Max TOD Z-Score</option>
@@ -619,7 +644,7 @@ export function ScannerView({
               value={minFinraVol}
               onChange={(e) => setMinFinraVol(Number(e.target.value))}
               aria-label="Minimum RegSHO daily TRF volume"
-              className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2 font-mono text-[11px] text-zinc-200 focus:border-zinc-600 focus:outline-none"
+              className="h-7 rounded-md border border-slate-800 bg-[#0b111b] px-2 font-mono text-[11px] text-slate-200 focus:border-sky-500 focus:outline-none"
             >
               <option value={500_000}>Min Vol: 500K+</option>
               <option value={2_000_000}>Min Vol: 2M+</option>
@@ -635,9 +660,9 @@ export function ScannerView({
               type="button"
               disabled={warmingBusy || Boolean(warmStatus?.running)}
               onClick={() => void handleWarmQueue()}
-              className="inline-flex h-7 items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-sky-400/35 bg-sky-500/15 px-2.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
             >
-              <Zap className={cn('h-3.5 w-3.5', (warmingBusy || warmStatus?.running) && 'animate-pulse')} />
+              <Zap className={cn('h-3.5 w-3.5 text-sky-300', (warmingBusy || warmStatus?.running) && 'animate-pulse')} />
               <span>{warmStatus?.running ? `Hydrating ${warmStatus.current_symbol}…` : 'Hydrate Watchlist'}</span>
             </button>
           )}
@@ -645,7 +670,7 @@ export function ScannerView({
             type="button"
             disabled={loading}
             onClick={() => void loadScanner()}
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-slate-800 bg-[#0b111b] px-2.5 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white disabled:opacity-50"
           >
             <RefreshCw className={cn('h-3 w-3', loading && 'animate-spin')} />
             <span>Rescan</span>
@@ -654,56 +679,56 @@ export function ScannerView({
       </div>
 
       {/* Summary Cards Strip */}
-      <div className="grid grid-cols-1 gap-px border-b border-zinc-800 bg-zinc-800 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="bg-zinc-950 px-4 py-2.5">
-          <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+      <div className="grid grid-cols-1 gap-px border-b border-slate-800/80 bg-slate-800/60 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="bg-[#0b111b] px-4 py-2.5">
+          <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">
             {mode === 'watchlist' ? 'Watchlist Coverage' : 'RegSHO Tape Universe'}
           </div>
           <div className="mt-1 flex items-baseline gap-2 font-mono">
-            <span className="text-base font-semibold text-zinc-100">
+            <span className="text-base font-semibold text-white">
               {mode === 'watchlist' ? `${tickReadyCount} / ${watchlistRows.length}` : `${finraRows.length} Movers`}
             </span>
-            <span className="text-[11px] text-zinc-500">
+            <span className="text-[11px] text-slate-500">
               {mode === 'watchlist' ? `${flaggedSyms} flagged anomalies` : finraDate ? `date ${finraDate}` : 'no FINRA cache'}
             </span>
           </div>
         </div>
 
-        <div className="bg-zinc-950 px-4 py-2.5">
-          <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">Top Institutional Alert</div>
+        <div className="bg-[#0b111b] px-4 py-2.5">
+          <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">Top Institutional Alert</div>
           {topAnomaly ? (
             <div className="mt-1 flex items-center gap-2 font-mono">
               <button
                 type="button"
                 onClick={() => onSelectSymbol(topAnomaly.symbol)}
-                className="text-base font-bold text-amber-300 hover:underline"
+                className="text-base font-bold text-sky-300 hover:underline"
               >
                 {topAnomaly.symbol}
               </button>
-              <span className="text-xs text-zinc-300">Score {topAnomaly.anomaly_score.toFixed(1)}</span>
-              <span className="truncate text-[10px] text-zinc-500">{topAnomaly.signals[0] || ''}</span>
+              <span className="text-xs text-slate-300">Score {topAnomaly.anomaly_score.toFixed(1)}</span>
+              <span className="truncate text-[10px] text-slate-500">{topAnomaly.signals[0] || ''}</span>
             </div>
           ) : (
-            <div className="mt-1 font-mono text-sm text-zinc-600">—</div>
+            <div className="mt-1 font-mono text-sm text-slate-600">—</div>
           )}
         </div>
 
-        <div className="bg-zinc-950 px-4 py-2.5">
-          <div className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">SSE & Queue Status</div>
-          <div className="mt-1 truncate font-mono text-xs text-zinc-300">
+        <div className="bg-[#0b111b] px-4 py-2.5">
+          <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">SSE &amp; Queue Status</div>
+          <div className="mt-1 truncate font-mono text-xs text-slate-300">
             {warmStatus?.running
               ? `Live SSE: ${warmStatus.current_symbol} (${warmStatus.remaining_count} left)`
               : statusMsg || 'Click any ticker row to inspect its tape flow'}
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 bg-zinc-950 px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 bg-[#0b111b] px-4 py-2.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-              <Database className="h-3 w-3" />
+            <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-slate-500">
+              <Database className="h-3 w-3 text-sky-400" />
               SQLite Persistence ({cacheHealth?.journal_mode?.toUpperCase() || 'WAL'})
             </div>
-            <div className="mt-1 font-mono text-xs text-zinc-300 tabular-nums">
+            <div className="mt-1 font-mono text-xs text-slate-300 tabular-nums">
               {dbMb} MB · {printCount.toLocaleString()} prints · {cacheHealth?.tick_symbols_count ?? 0} syms
             </div>
           </div>
@@ -712,7 +737,7 @@ export function ScannerView({
             disabled={pruningBusy}
             onClick={() => void handlePrune()}
             title="Prune expired tick & quote cache rows (>45d ticks, >14d quotes)"
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-zinc-800 bg-zinc-900 px-2 font-mono text-[10px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200 disabled:opacity-50"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-800 bg-[#090e17] px-2 font-mono text-[10px] text-slate-400 hover:border-slate-700 hover:text-slate-200 disabled:opacity-50"
           >
             <Trash2 className="h-3 w-3" />
             Prune
@@ -724,7 +749,7 @@ export function ScannerView({
       <div className="flex-1 min-h-[460px] w-full">
         {mode === 'watchlist' ? (
           <AgGridReact<ScannerWatchlistItem>
-            theme={zincGridTheme}
+            theme={stratumGridTheme}
             rowData={watchlistRows}
             columnDefs={watchlistCols}
             defaultColDef={defaultColDef}
@@ -736,11 +761,11 @@ export function ScannerView({
               if (e.data?.symbol) onSelectSymbol(e.data.symbol);
             }}
             rowStyle={{ cursor: 'pointer' }}
-            overlayNoRowsTemplate='<span class="font-mono text-xs text-zinc-500">No scanner rows yet — click Hydrate Watchlist or Rescan.</span>'
+            overlayNoRowsTemplate='<span class="font-mono text-xs text-slate-500">No scanner rows yet — click Hydrate Watchlist or Rescan.</span>'
           />
         ) : (
           <AgGridReact<FinraMoverItem>
-            theme={zincGridTheme}
+            theme={stratumGridTheme}
             rowData={finraRows}
             columnDefs={finraCols}
             defaultColDef={defaultColDef}
@@ -752,7 +777,7 @@ export function ScannerView({
               if (e.data?.symbol) onSelectSymbol(e.data.symbol);
             }}
             rowStyle={{ cursor: 'pointer' }}
-            overlayNoRowsTemplate='<span class="font-mono text-xs text-zinc-500">No FINRA RegSHO files cached yet.</span>'
+            overlayNoRowsTemplate='<span class="font-mono text-xs text-slate-500">No FINRA RegSHO files cached yet.</span>'
           />
         )}
       </div>

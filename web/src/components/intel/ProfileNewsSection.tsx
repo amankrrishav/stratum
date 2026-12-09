@@ -31,18 +31,18 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
   return (
     <>
       {/* SECTION 07: COMPANY PROFILE & KEY FACTS */}
-      <section id="sec-profile" className="border-b border-zinc-800 bg-zinc-950">
+      <section id="sec-profile" className="border-b border-slate-800/80 bg-[#0b111b]">
         <SectionHeader num="07" title="Company Profile & Executive Telemetry" badge="GOVERNANCE · SIGNALS" />
 
         {/* Synthesized Key Facts Strip */}
-        <div className="border-b border-zinc-800">
-          <div className="bg-zinc-900/20 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+        <div className="border-b border-slate-800/80">
+          <div className="bg-[#090e17] px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             Session Executive Signals
           </div>
           {facts.length === 0 ? (
-            <div className="px-4 py-4 font-mono text-xs text-zinc-500">Synthesizing live market telemetry…</div>
+            <div className="px-4 py-4 font-mono text-xs text-slate-500">Synthesizing live market telemetry…</div>
           ) : (
-            <div className="grid grid-cols-1 gap-px bg-zinc-800 md:grid-cols-2 xl:grid-cols-5">
+            <div className="grid grid-cols-1 gap-px bg-slate-800/60 md:grid-cols-2 xl:grid-cols-5">
               {facts.map((f, i) => {
                 const isUp = f.type === 'up' || f.type === 'bullish';
                 const isDn = f.type === 'down' || f.type === 'dn' || f.type === 'bearish';
@@ -50,23 +50,23 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
                 const tagTone = isUp
                   ? 'text-emerald-400'
                   : isDn
-                    ? 'text-red-400'
+                    ? 'text-rose-400'
                     : isAcc
                       ? 'text-amber-400'
-                      : 'text-zinc-400';
+                      : 'text-sky-400';
                 const borderTone = isUp
                   ? 'border-l-emerald-500'
                   : isDn
-                    ? 'border-l-red-500'
+                    ? 'border-l-rose-500'
                     : isAcc
                       ? 'border-l-amber-400'
-                      : 'border-l-zinc-600';
+                      : 'border-l-sky-500/70';
 
                 return (
-                  <div key={i} className={cn('border-l-2 bg-zinc-950 p-3.5', borderTone)}>
+                  <div key={i} className={cn('border-l-2 bg-[#0b111b] p-3.5', borderTone)}>
                     <div className={cn('mb-1 font-mono text-[10px] font-semibold uppercase', tagTone)}>{f.tag}</div>
-                    <div className="text-xs font-medium leading-snug text-zinc-100">{f.headline}</div>
-                    <div className="mt-1 text-[11px] leading-relaxed text-zinc-400">{f.detail}</div>
+                    <div className="text-xs font-medium leading-snug text-slate-100">{f.headline}</div>
+                    <div className="mt-1 text-[11px] leading-relaxed text-slate-400">{f.detail}</div>
                   </div>
                 );
               })}
@@ -75,19 +75,19 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
         </div>
 
         {/* Description + Corporate Metadata */}
-        <div className="grid grid-cols-1 gap-px bg-zinc-800 lg:grid-cols-12">
-          <div className="bg-zinc-950 p-4 lg:col-span-7">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+        <div className="grid grid-cols-1 gap-px bg-slate-800/60 lg:grid-cols-12">
+          <div className="bg-[#0b111b] p-4 lg:col-span-7">
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Business Overview
             </div>
-            <p className="text-xs leading-relaxed text-zinc-300">
+            <p className="text-xs leading-relaxed text-slate-300">
               {prof.description ||
                 `${intel?.name || symbol} operates in the ${intel?.sector || 'US Equity'} (${intel?.industry || 'Market'}) segment on major US exchanges.`}
             </p>
           </div>
 
-          <div className="bg-zinc-950 p-4 lg:col-span-5">
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+          <div className="bg-[#0b111b] p-4 lg:col-span-5">
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Corporate Registry
             </div>
             <KvRow label="Chief Executive" value={prof.ceo || '—'} />
@@ -96,19 +96,19 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
             <KvRow label="Employees" value={empFormatted} />
             <KvRow label="Headquarters" value={prof.headquarters || '—'} />
             <div className="flex items-center justify-between gap-3 pt-1.5 text-xs">
-              <span className="text-zinc-500">Website</span>
+              <span className="text-slate-500">Website</span>
               {safeWebsite ? (
                 <a
                   href={safeWebsite}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-mono text-zinc-200 hover:text-zinc-50 hover:underline"
+                  className="inline-flex items-center gap-1 font-mono text-sky-300 hover:text-sky-200 hover:underline"
                 >
                   <span>{cleanHost(safeWebsite)}</span>
-                  <ExternalLink className="h-3 w-3 text-zinc-500" />
+                  <ExternalLink className="h-3 w-3 text-sky-400/70" />
                 </a>
               ) : (
-                <span className="font-mono text-zinc-400">—</span>
+                <span className="font-mono text-slate-400">—</span>
               )}
             </div>
           </div>
@@ -116,31 +116,29 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
       </section>
 
       {/* SECTION 08: NEWS RADAR */}
-      <section id="sec-news" className="bg-zinc-950">
-        <SectionHeader
-          num="08"
-          title="Catalysts & News Radar"
-          badge={`${news.length} HEADLINES`}
-        />
+      <section id="sec-news" className="bg-[#0b111b]">
+        <SectionHeader num="08" title="Catalysts & News Radar" badge={`${news.length} HEADLINES`} />
 
         {news.length === 0 ? (
           <div className="p-4">
             <EmptyNotice text="No recent market headlines returned for this ticker." />
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-px bg-zinc-800 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-px bg-slate-800/60 md:grid-cols-2 xl:grid-cols-3">
             {news.map((item, idx) => {
               const link = safeHttpUrl(item.link);
               const content = (
                 <>
                   <div className="flex items-start justify-between gap-3">
-                    <h3 className="text-xs font-medium leading-relaxed text-zinc-200 group-hover:text-zinc-50">
+                    <h3 className="text-xs font-medium leading-relaxed text-slate-200 group-hover:text-sky-200">
                       {item.title}
                     </h3>
-                    {link && <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-300" />}
+                    {link && (
+                      <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600 group-hover:text-sky-300" />
+                    )}
                   </div>
-                  <div className="mt-3 flex items-center justify-between border-t border-zinc-900 pt-2 font-mono text-[10px] text-zinc-500">
-                    <span className="rounded border border-zinc-800/80 bg-zinc-900/60 px-1.5 py-0.5 uppercase text-zinc-400">
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-800/70 pt-2 font-mono text-[10px] text-slate-500">
+                    <span className="rounded border border-slate-800/90 bg-[#0d1522] px-1.5 py-0.5 uppercase text-sky-300/90">
                       {item.publisher || 'Market'}
                     </span>
                     <span>{fmtAge(item.published_at)}</span>
@@ -153,12 +151,12 @@ export function ProfileNewsSection({ symbol, intel }: ProfileNewsProps) {
                   href={link}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group flex flex-col justify-between bg-zinc-950 p-4 transition-colors hover:bg-zinc-900/50"
+                  className="group flex flex-col justify-between bg-[#0b111b] p-4 transition-colors hover:bg-[#111927]"
                 >
                   {content}
                 </a>
               ) : (
-                <div key={idx} className="flex flex-col justify-between bg-zinc-950 p-4">
+                <div key={idx} className="flex flex-col justify-between bg-[#0b111b] p-4">
                   {content}
                 </div>
               );

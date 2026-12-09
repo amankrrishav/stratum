@@ -18,10 +18,11 @@ import { IntelligenceHub } from './components/IntelligenceHub';
 import { MacroStrip } from './components/MacroStrip';
 import { MultiChartsGrid } from './components/MultiChartsGrid';
 import { Navbar } from './components/Navbar';
+import { OverviewShowcase } from './components/OverviewShowcase';
 import { PrintInspector } from './components/PrintInspector';
 import { ScannerView } from './components/ScannerView';
 import { DEFAULT_SETTINGS, SettingsDrawer } from './components/SettingsDrawer';
-import { deriveDarkPoolLevels } from './lib/format';
+import { deriveDarkPoolLevels, sanitizeSymbol } from './lib/format';
 import type {
   BucketDetail,
   CandleBucket,
@@ -38,6 +39,9 @@ const DP_POLL_MS = 1500;
 const DP_OPTIMAL_TIMEOUT_MS = 12000;
 const DP_RECOVERY_TIMEOUT_MS = 28000;
 const DP_MAX_POLL_ERRORS = 4;
+
+const isAbortErr = (err: unknown): boolean =>
+  (err instanceof Error || err instanceof DOMException) && err.name === 'AbortError';
 
 export default function App() {
   const [symbol, setSymbol] = useState('NVDA');
@@ -80,6 +84,9 @@ export default function App() {
   const pollTimerRef = useRef<number | null>(null);
   const sseCleanupRef = useRef<(() => void) | null>(null);
   const bootAbortRef = useRef<AbortController | null>(null);
+  const candlesAbortRef = useRef<AbortController | null>(null);
+  const intelAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
   const userSelectedSymRef = useRef(false);
   const activeSymbolRef = useRef(symbol);
   activeSymbolRef.current = symbol;
@@ -98,13 +105,18 @@ export default function App() {
   }, []);
 
   const loadIntel = useCallback(async (sym: string) => {
-    const targetSym = sym.toUpperCase().trim();
+    const targetSym = sanitizeSymbol(sym);
+    if (!targetSym) return;
+    intelAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    intelAbortRef.current = ctrl;
     const seq = ++intelSeqRef.current;
     try {
-      const data = await fetchTickerIntel(targetSym);
-      if (seq !== intelSeqRef.current || activeSymbolRef.current !== targetSym) return;
+      const data = await fetchTickerIntel(targetSym, false, ctrl.signal);
+      if (ctrl.signal.aborted || seq !== intelSeqRef.current || activeSymbolRef.current !== targetSym) return;
       setIntel(data);
-    } catch {
+    } catch (err) {
+      if (isAbortErr(err)) return;
       // Optional enrichment; chart & flow remain fully operational
     }
   }, []);
@@ -114,7 +126,11 @@ export default function App() {
       const sym = symOverride ?? symbol;
       const res = resOverride ?? resolution;
       const cfg = cfgOverride ?? settings;
+      detailAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      detailAbortRef.current = ctrl;
       const detailSeq = ++detailSeqRef.current;
+
       setSelectedBucket(bucket);
       setInspectorCollapsed(false);
       setDetailLoading(true);
@@ -130,18 +146,22 @@ export default function App() {
           oex_volume: bucket.oex_volume,
           volume: bucket.volume,
           close: bucket.close,
+          signal: ctrl.signal,
           ...cfg,
         });
-        if (detailSeq !== detailSeqRef.current || activeSymbolRef.current !== sym) return;
+        if (ctrl.signal.aborted || detailSeq !== detailSeqRef.current || activeSymbolRef.current !== sym) return;
         setBucketDetail(det);
-        const st = await fetchStatus(sym);
-        if (detailSeq === detailSeqRef.current && activeSymbolRef.current === sym) setStatusInfo(st);
+        const st = await fetchStatus(sym, ctrl.signal);
+        if (!ctrl.signal.aborted && detailSeq === detailSeqRef.current && activeSymbolRef.current === sym) {
+          setStatusInfo(st);
+        }
       } catch (err) {
+        if (isAbortErr(err)) return;
         if (detailSeq === detailSeqRef.current) {
           setStatusNote({ text: `Bucket detail error: ${(err as Error).message}`, tone: 'err' });
         }
       } finally {
-        if (detailSeq === detailSeqRef.current) {
+        if (detailSeq === detailSeqRef.current && !ctrl.signal.aborted) {
           setDetailLoading(false);
         }
       }
@@ -189,7 +209,9 @@ export default function App() {
                 setBannerMsg(`Auto-checker (${elapsedSec}s): dark pool trades delayed — forcing recovery retry…`);
                 try {
                   await triggerBackfill(targetSym, 1, true);
-                } catch {}
+                } catch {
+                  // Next watchdog poll inspects status
+                }
               } else {
                 setBannerMsg(`${st.fetch_message || `Streaming ${targetSym} SIP trades…`} (${elapsedSec}s)`);
               }
@@ -286,7 +308,6 @@ export default function App() {
             return;
           }
           if (st.mode === 'live_delayed_sip' && st.oex_prints_count === 0 && !st.last_fetched_at) {
-            // Let watchdog tick inspect missing prints cleanly on unseeded tickers
             startHttpFallback();
             return;
           }
@@ -317,15 +338,26 @@ export default function App() {
       autoFetch?: boolean;
       syncIntel?: boolean;
     } = {}) => {
-      const reqId = ++reqSeqRef.current;
       if (!quiet) {
+        candlesAbortRef.current?.abort();
         stopPolling();
         setBannerMsg(`Loading ${sym} (${res})…`);
       }
+      const ctrl = new AbortController();
+      if (!quiet) {
+        candlesAbortRef.current = ctrl;
+      }
+      const reqId = ++reqSeqRef.current;
 
       try {
-        const data = await fetchCandles({ symbol: sym, resolution: res, auto_fetch: autoFetch, ...cfg });
-        if (reqId !== reqSeqRef.current) return;
+        const data = await fetchCandles({
+          symbol: sym,
+          resolution: res,
+          auto_fetch: autoFetch,
+          signal: ctrl.signal,
+          ...cfg,
+        });
+        if (ctrl.signal.aborted || reqId !== reqSeqRef.current) return;
 
         // Fetch ticker intelligence after /api/candles seeds daily_bars so Technicals, Beta & Footprint never race empty
         if (!quiet || syncIntel) {
@@ -363,8 +395,8 @@ export default function App() {
           }
         }
 
-        const st = await fetchStatus(sym);
-        if (reqId !== reqSeqRef.current) return;
+        const st = await fetchStatus(sym, ctrl.signal);
+        if (ctrl.signal.aborted || reqId !== reqSeqRef.current) return;
         setStatusInfo(st);
 
         const hasTicks = list.some((c) => c.has_tick_data);
@@ -383,7 +415,7 @@ export default function App() {
           setBannerMsg(null);
         }
       } catch (err) {
-        if (reqId !== reqSeqRef.current) return;
+        if (isAbortErr(err) || ctrl.signal.aborted || reqId !== reqSeqRef.current) return;
         const msg = (err as Error).message || 'Connection failed';
         if (isTransientError(err)) {
           setModeLabel('WAKING API');
@@ -393,17 +425,18 @@ export default function App() {
           try {
             await wakeBackend({
               maxWaitMs: 90_000,
+              signal: ctrl.signal,
               onProgress: (sec) => {
-                if (reqId === reqSeqRef.current) {
+                if (reqId === reqSeqRef.current && !ctrl.signal.aborted) {
                   setBannerMsg(`Waiting for API server recovery (${sec}s)…`);
                 }
               },
             });
-            if (reqId !== reqSeqRef.current) return;
+            if (ctrl.signal.aborted || reqId !== reqSeqRef.current) return;
             void loadDataRef.current({ sym, res, cfg, quiet: false, autoFetch });
             return;
           } catch (wakeErr) {
-            if (reqId !== reqSeqRef.current) return;
+            if (isAbortErr(wakeErr) || ctrl.signal.aborted || reqId !== reqSeqRef.current) return;
             setModeLabel('ERROR');
             setModeState('error');
             setStatusNote({ text: `Failed to load ${sym}: ${(wakeErr as Error).message}`, tone: 'err' });
@@ -424,10 +457,13 @@ export default function App() {
 
   const handleSelectSymbol = useCallback(
     (nextSym: string) => {
-      const clean = nextSym.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
+      const clean = sanitizeSymbol(nextSym);
       if (!clean) return;
       userSelectedSymRef.current = true;
       bootAbortRef.current?.abort();
+      candlesAbortRef.current?.abort();
+      intelAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
       detailSeqRef.current += 1;
       activeSymbolRef.current = clean;
       selectedBucketRef.current = null;
@@ -445,6 +481,7 @@ export default function App() {
 
   const handleSelectResolution = useCallback(
     (nextRes: Resolution) => {
+      detailAbortRef.current?.abort();
       detailSeqRef.current += 1;
       setResolution(nextRes);
       setCandles([]);
@@ -474,12 +511,14 @@ export default function App() {
     [symbol, resolution, settings, schedulePoll]
   );
 
-  const refreshMacro = useCallback(async () => {
+  const refreshMacro = useCallback(async (signal?: AbortSignal) => {
     try {
-      const m = await fetchMacro();
+      const m = await fetchMacro(signal);
+      if (signal?.aborted) return;
       setMacroItems(m.items || []);
       setMacroSource(m.source || 'unavailable');
-    } catch {
+    } catch (err) {
+      if (isAbortErr(err)) return;
       setMacroSource('unavailable');
     }
   }, []);
@@ -515,10 +554,10 @@ export default function App() {
       });
       if (ctrl.signal.aborted) return;
 
-      void refreshMacro();
+      void refreshMacro(ctrl.signal);
       let initSym = activeSymbolRef.current || 'NVDA';
       try {
-        const defs = await fetchDefaults();
+        const defs = await fetchDefaults(ctrl.signal);
         if (ctrl.signal.aborted) return;
         if (Array.isArray(defs.tickers) && defs.tickers.length) {
           setTickers(defs.tickers);
@@ -536,7 +575,7 @@ export default function App() {
         void loadDataRef.current({ sym: initSym, res: resolution, cfg: settings });
       }
     } catch (err) {
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || isAbortErr(err)) return;
       const msg = (err as Error).message || 'Backend unreachable';
       setModeState('error');
       setModeLabel('ERROR');
@@ -561,6 +600,9 @@ export default function App() {
 
     return () => {
       bootAbortRef.current?.abort();
+      candlesAbortRef.current?.abort();
+      intelAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
       stopPolling();
       window.clearInterval(macroId);
       window.clearInterval(intelId);
@@ -588,7 +630,7 @@ export default function App() {
   }, [statusInfo]);
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
+    <div className="flex min-h-screen flex-col bg-[#070b11] text-slate-100">
       <Navbar
         symbol={symbol}
         tickers={tickers}
@@ -616,24 +658,32 @@ export default function App() {
         <div
           className={
             modeState === 'error'
-              ? 'flex flex-wrap items-center justify-center gap-3 border-b border-red-900/60 bg-red-950/30 px-4 py-1.5 text-center font-mono text-[11px] text-red-300'
-              : 'flex flex-wrap items-center justify-center gap-3 border-b border-zinc-800 bg-zinc-900/90 px-4 py-1.5 text-center font-mono text-[11px] text-amber-300'
+              ? 'flex flex-wrap items-center justify-center gap-3 border-b border-rose-900/60 bg-rose-950/35 px-4 py-1.5 text-center font-mono text-[11px] text-rose-200'
+              : 'flex flex-wrap items-center justify-center gap-3 border-b border-sky-500/20 bg-[#0d1522]/95 px-4 py-1.5 text-center font-mono text-[11px] text-amber-300'
           }
         >
           <span>{bannerMsg}</span>
-          {modeState === 'error' && (
+          {modeState === 'error' ? (
             <button
               type="button"
               onClick={() => void connectAndHydrate()}
-              className="rounded border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-200 hover:bg-red-500/25"
+              className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/25"
             >
               Retry Connection
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setBannerMsg(null)}
+              className="rounded border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200"
+            >
+              Dismiss
             </button>
           )}
         </div>
       )}
 
-      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col border-x border-zinc-900 min-h-0">
+      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col border-x border-slate-800/70 min-h-0">
         {activeView === 'terminal' && (
           <div className="flex flex-1 flex-col">
             <div className="flex flex-col lg:flex-row min-h-0">
@@ -709,39 +759,67 @@ export default function App() {
         {activeView === 'intelligence' && (
           <IntelligenceHub symbol={symbol} intel={intel} candles={candles} />
         )}
+
+        {activeView === 'overview' && (
+          <OverviewShowcase
+            symbol={symbol}
+            intel={intel}
+            candles={candles}
+            levels={levels}
+            macroItems={macroItems}
+            statusInfo={statusInfo}
+            tickers={tickers}
+            onNavigate={(view) => setActiveView(view)}
+            onSelectSymbol={(sym) => {
+              handleSelectSymbol(sym);
+              setActiveView('terminal');
+            }}
+          />
+        )}
       </main>
 
-      <footer className="flex flex-wrap items-center gap-3 border-t border-zinc-800 bg-zinc-950 px-4 py-1.5 font-mono text-[11px] text-zinc-500">
-        <span className="font-semibold text-zinc-300">STRATUM · ASKROVANE PVT LTD</span>
-        <span className="text-zinc-800">|</span>
+      <footer className="flex flex-wrap items-center gap-3 border-t border-slate-800/80 bg-[#070b11] px-4 py-2 font-mono text-[11px] text-slate-500">
+        <span className="font-semibold text-slate-200">STRATUM · ASKROVANE PVT LTD</span>
+        <span className="text-slate-700">|</span>
         <span>{cacheText}</span>
-        <span className="text-zinc-800">|</span>
+        <span className="text-slate-700">|</span>
         <span>
           API: {statusInfo?.api_calls_used_last_min ?? 0} / {statusInfo?.api_calls_limit_rpm ?? 180} req/min
         </span>
-        <span className="text-zinc-800">|</span>
+        <span className="text-slate-700">|</span>
         <span
           className={
             statusNote.tone === 'err'
-              ? 'text-red-400'
+              ? 'text-rose-400'
               : statusNote.tone === 'warn'
                 ? 'text-amber-400'
                 : statusNote.tone === 'ok'
                   ? 'text-emerald-400'
-                  : 'text-zinc-500'
+                  : 'text-slate-500'
           }
         >
           {statusNote.text}
         </span>
-        {activeView === 'terminal' && inspectorCollapsed && (
-          <button
-            type="button"
-            onClick={() => setInspectorCollapsed(false)}
-            className="ml-auto rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-200 hover:border-zinc-700"
-          >
-            Show Inspector
-          </button>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {activeView !== 'overview' && (
+            <button
+              type="button"
+              onClick={() => setActiveView('overview')}
+              className="rounded-md border border-slate-800 bg-[#0b111b] px-2.5 py-0.5 text-[10px] text-slate-300 transition-colors hover:border-sky-500/35 hover:text-sky-200"
+            >
+              Capabilities
+            </button>
+          )}
+          {activeView === 'terminal' && inspectorCollapsed && (
+            <button
+              type="button"
+              onClick={() => setInspectorCollapsed(false)}
+              className="rounded-md border border-sky-500/30 bg-[#0e1726] px-2.5 py-0.5 text-[10px] text-sky-200 transition-colors hover:border-sky-400/50"
+            >
+              Show Inspector
+            </button>
+          )}
+        </div>
       </footer>
 
       <SettingsDrawer
@@ -749,6 +827,7 @@ export default function App() {
         value={settings}
         onClose={() => setSettingsOpen(false)}
         onApply={(next) => {
+          detailAbortRef.current?.abort();
           detailSeqRef.current += 1;
           setSettings(next);
           setSelectedBucket(null);

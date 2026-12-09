@@ -1,7 +1,7 @@
 export type Resolution = '1m' | '1h' | '1d' | '1w' | '1M' | '1Y';
 export type SizeMode = 'or' | 'and';
 export type FlowSide = 'BUY' | 'SELL' | 'MIXED' | 'UNKNOWN';
-export type ViewTab = 'terminal' | 'scanner' | 'charts' | 'intelligence';
+export type ViewTab = 'terminal' | 'scanner' | 'charts' | 'intelligence' | 'overview';
 
 export interface CandleBucket {
   time: number;

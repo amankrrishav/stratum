@@ -226,22 +226,27 @@ export async function wakeBackend(opts: {
     : new ApiError('Backend server did not respond in time', { transient: true });
 }
 
-export function fetchDefaults(): Promise<{ tickers: string[]; thresholds: Partial<DetectionSettings> }> {
-  return request('/api/defaults');
+export function fetchDefaults(signal?: AbortSignal): Promise<{ tickers: string[]; thresholds: Partial<DetectionSettings> }> {
+  return request('/api/defaults', { signal });
 }
 
-export function fetchMacro(): Promise<MacroResponse> {
-  return request('/api/macro', { timeoutMs: 25_000 });
+export function fetchMacro(signal?: AbortSignal): Promise<MacroResponse> {
+  return request('/api/macro', { timeoutMs: 25_000, signal });
 }
 
-export function fetchTickerIntel(symbol: string, force = false): Promise<TickerIntel> {
+export function fetchTickerIntel(symbol: string, force = false, signal?: AbortSignal): Promise<TickerIntel> {
   return request(`/api/ticker-intel?symbol=${encodeURIComponent(symbol)}&force=${force}`, {
     timeoutMs: 40_000,
+    signal,
   });
 }
 
-export function searchTickers(query = '', limit = 15): Promise<{ query: string; results: SearchResult[] }> {
-  return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+export function searchTickers(
+  query = '',
+  limit = 15,
+  signal?: AbortSignal
+): Promise<{ query: string; results: SearchResult[] }> {
+  return request(`/api/search?q=${encodeURIComponent(query)}&limit=${limit}`, { signal });
 }
 
 export function fetchCandles(
@@ -249,6 +254,7 @@ export function fetchCandles(
     symbol: string;
     resolution: Resolution;
     auto_fetch?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<CandlesResponse> {
   const qs = new URLSearchParams({
@@ -266,7 +272,7 @@ export function fetchCandles(
     suppress_auction: String(params.suppress_auction),
     auto_fetch: String(params.auto_fetch ?? true),
   });
-  return request(`/api/candles?${qs.toString()}`, { timeoutMs: 45_000 });
+  return request(`/api/candles?${qs.toString()}`, { timeoutMs: 45_000, signal: params.signal });
 }
 
 export function fetchBucketDetail(
@@ -281,6 +287,7 @@ export function fetchBucketDetail(
     oex_volume?: number;
     volume?: number;
     close?: number;
+    signal?: AbortSignal;
   }
 ): Promise<BucketDetail> {
   const qs = new URLSearchParams({
@@ -302,11 +309,11 @@ export function fetchBucketDetail(
   if (params.oex_volume != null) qs.set('oex_volume', String(params.oex_volume));
   if (params.volume != null) qs.set('total_volume', String(params.volume));
   if (params.close != null) qs.set('ref_price', String(params.close));
-  return request(`/api/trades?${qs.toString()}`, { timeoutMs: 45_000 });
+  return request(`/api/trades?${qs.toString()}`, { timeoutMs: 45_000, signal: params.signal });
 }
 
-export function fetchStatus(symbol: string): Promise<StatusResponse> {
-  return request(`/api/status?symbol=${encodeURIComponent(symbol)}`, { timeoutMs: 20_000 });
+export function fetchStatus(symbol: string, signal?: AbortSignal): Promise<StatusResponse> {
+  return request(`/api/status?symbol=${encodeURIComponent(symbol)}`, { timeoutMs: 20_000, signal });
 }
 
 export function triggerBackfill(
@@ -327,6 +334,7 @@ export function fetchWatchlistScanner(
     resolution: '1m' | '1h' | '1d';
     sort_by?: 'score' | 'z_score' | 'oex_pct' | 'notional' | 'short_pct' | 'net_delta';
     limit?: number;
+    signal?: AbortSignal;
   }
 ): Promise<ScannerWatchlistResponse> {
   const qs = new URLSearchParams({
@@ -348,18 +356,18 @@ export function fetchWatchlistScanner(
   if (params.symbols && params.symbols.length > 0) {
     qs.set('symbols', params.symbols.join(','));
   }
-  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 35_000 });
+  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 35_000, signal: params.signal });
 }
 
 export function fetchFinraMoversScanner(
-  opts: { min_total_vol?: number; limit?: number } = {}
+  opts: { min_total_vol?: number; limit?: number; signal?: AbortSignal } = {}
 ): Promise<FinraMoversResponse> {
   const qs = new URLSearchParams({
     mode: 'finra_movers',
     min_total_vol: String(opts.min_total_vol ?? 500_000),
     limit: String(opts.limit ?? 35),
   });
-  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 25_000 });
+  return request(`/api/scanner?${qs.toString()}`, { timeoutMs: 25_000, signal: opts.signal });
 }
 
 export function warmScanner(

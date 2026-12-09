@@ -20,6 +20,7 @@ export default defineConfig({
           react: ['react', 'react-dom'],
           charts: ['lightweight-charts'],
           aggrid: ['ag-grid-community', 'ag-grid-react'],
+          icons: ['lucide-react'],
         },
       },
     },

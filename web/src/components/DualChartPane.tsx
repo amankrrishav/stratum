@@ -10,7 +10,7 @@ import {
   type Time,
 } from 'lightweight-charts';
 import { CandlestickChart, LineChart, RotateCcw } from 'lucide-react';
-import { cn, fmtMoney, fmtTsShort, fmtVol } from '../lib/format';
+import { cn, fmtMoney, fmtPrice, fmtTsShort, fmtVol } from '../lib/format';
 import type { CandleBucket, DarkPoolLevel, Resolution } from '../types';
 
 interface DualChartPaneProps {
@@ -64,7 +64,6 @@ export function DualChartPane({
   const [chartStyle, setChartStyle] = useState<'candles' | 'baseline'>('candles');
   const [hovered, setHovered] = useState<CandleBucket | null>(null);
   const [meanBaseline, setMeanBaseline] = useState<number | null>(null);
-  const basePriceRef = useRef<number | null>(null);
   const fitKeyRef = useRef<string>('');
 
   const isIntraday = resolution === '1m' || resolution === '1h';
@@ -73,7 +72,7 @@ export function DualChartPane({
     [candles, showExtendedHours, isIntraday]
   );
 
-  // Initialize charts once
+  // Initialize synchronized charts once
   useEffect(() => {
     const cEl = candleWrapRef.current;
     const oEl = oexWrapRef.current;
@@ -81,26 +80,26 @@ export function DualChartPane({
 
     const baseOpts = {
       layout: {
-        background: { type: ColorType.Solid, color: '#09090b' },
-        textColor: '#71717a',
+        background: { type: ColorType.Solid, color: '#0b111b' },
+        textColor: '#64748b',
         fontFamily: '"JetBrains Mono", ui-monospace, monospace',
         fontSize: 10,
       },
       grid: {
-        vertLines: { color: 'rgba(255, 255, 255, 0.035)' },
-        horzLines: { color: 'rgba(255, 255, 255, 0.035)' },
+        vertLines: { color: 'rgba(148, 163, 184, 0.06)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.06)' },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(161, 161, 170, 0.35)', style: 2, labelBackgroundColor: '#18181b' },
-        horzLine: { color: 'rgba(161, 161, 170, 0.25)', style: 2, labelBackgroundColor: '#18181b' },
+        vertLine: { color: 'rgba(56, 189, 248, 0.35)', style: 2, labelBackgroundColor: '#101827' },
+        horzLine: { color: 'rgba(56, 189, 248, 0.25)', style: 2, labelBackgroundColor: '#101827' },
       },
       rightPriceScale: {
-        borderColor: '#27272a',
-        minimumWidth: 66,
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        minimumWidth: 68,
       },
       timeScale: {
-        borderColor: '#27272a',
+        borderColor: 'rgba(148, 163, 184, 0.14)',
         timeVisible: true,
         secondsVisible: false,
       },
@@ -112,7 +111,6 @@ export function DualChartPane({
     });
     const oChart = createChart(oEl, baseOpts);
 
-    // Note: in lightweight-charts v4.1.7, addCandlestickSeries / addBaselineSeries / addHistogramSeries are standard methods
     const cSeries = cChart.addCandlestickSeries({
       upColor: '#22c55e',
       downColor: '#ef4444',
@@ -124,15 +122,15 @@ export function DualChartPane({
 
     const bSeries = cChart.addBaselineSeries({
       baseValue: { type: 'price', price: 0 },
-      topLineColor: '#22c55e',
-      topFillColor1: 'rgba(34, 197, 94, 0.10)',
-      topFillColor2: 'rgba(34, 197, 94, 0.0)',
+      topLineColor: '#38bdf8',
+      topFillColor1: 'rgba(56, 189, 248, 0.14)',
+      topFillColor2: 'rgba(56, 189, 248, 0.0)',
       bottomLineColor: '#ef4444',
       bottomFillColor1: 'rgba(239, 68, 68, 0.0)',
-      bottomFillColor2: 'rgba(239, 68, 68, 0.10)',
+      bottomFillColor2: 'rgba(239, 68, 68, 0.12)',
       lineWidth: 2,
       baseLineVisible: true,
-      baseLineColor: 'rgba(255, 255, 255, 0.18)',
+      baseLineColor: 'rgba(148, 163, 184, 0.25)',
       baseLineWidth: 1,
       baseLineStyle: 2,
       visible: false,
@@ -233,17 +231,15 @@ export function DualChartPane({
     };
   }, []);
 
-  // Sync chart style
   useEffect(() => {
     candleSeriesRef.current?.applyOptions({ visible: chartStyle === 'candles' });
     baselineSeriesRef.current?.applyOptions({ visible: chartStyle === 'baseline' });
   }, [chartStyle]);
 
-  // Keyboard shortcuts C / L / R
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || e.metaKey || e.ctrlKey) return;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
       if (e.key === 'r' || e.key === 'R') {
         candleChartRef.current?.timeScale().fitContent();
         oexChartRef.current?.timeScale().fitContent();
@@ -257,7 +253,6 @@ export function DualChartPane({
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  // Push candle + volume + OEX% data
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
     const bSeries = baselineSeriesRef.current;
@@ -309,11 +304,9 @@ export function DualChartPane({
         const reg = dayBars.find((c) => c.session === 'REG') ?? dayBars[0];
         if (reg && Number.isFinite(reg.open)) basePx = reg.open;
       }
-      basePriceRef.current = basePx;
       bSeries.applyOptions({ baseValue: { type: 'price', price: basePx } });
       bSeries.setData(visibleCandles.map((c) => ({ time: c.time as Time, value: c.close })));
     } else {
-      basePriceRef.current = null;
       bSeries.setData([]);
     }
 
@@ -321,10 +314,10 @@ export function DualChartPane({
       visibleCandles.map((c) => {
         const isUp = c.close >= c.open;
         const col = c.flagged
-          ? 'rgba(245, 158, 11, 0.55)'
+          ? 'rgba(245, 158, 11, 0.58)'
           : isUp
-            ? 'rgba(34, 197, 94, 0.25)'
-            : 'rgba(239, 68, 68, 0.25)';
+            ? 'rgba(34, 197, 94, 0.24)'
+            : 'rgba(239, 68, 68, 0.24)';
         return { time: c.time as Time, value: c.volume || 0, color: col };
       })
     );
@@ -334,10 +327,10 @@ export function DualChartPane({
         time: c.time as Time,
         value: c.has_tick_data ? c.oex_pct : 0,
         color: !c.has_tick_data
-          ? 'rgba(255, 255, 255, 0.04)'
+          ? 'rgba(148, 163, 184, 0.06)'
           : c.flagged
             ? '#f59e0b'
-            : 'rgba(161, 161, 170, 0.35)',
+            : 'rgba(99, 102, 241, 0.45)',
       }))
     );
 
@@ -352,7 +345,7 @@ export function DualChartPane({
       setMeanBaseline(mean);
       avgLineRef.current = oSeries.createPriceLine({
         price: Number(mean.toFixed(1)),
-        color: '#52525b',
+        color: '#475569',
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -372,7 +365,6 @@ export function DualChartPane({
     }
   }, [visibleCandles, isIntraday, symbol, resolution, showExtendedHours]);
 
-  // Lightweight marker-only updates so selecting a bar preserves zoom & scroll
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
     if (!cSeries) return;
@@ -383,7 +375,7 @@ export function DualChartPane({
           return {
             time: c.time as Time,
             position: 'aboveBar',
-            color: '#f4f4f5',
+            color: '#38bdf8',
             shape: 'circle',
             text: 'SEL',
           };
@@ -399,7 +391,6 @@ export function DualChartPane({
     cSeries.setMarkers(markers);
   }, [visibleCandles, selectedTime]);
 
-  // POC price line
   useEffect(() => {
     const cSeries = candleSeriesRef.current;
     if (!cSeries) return;
@@ -433,22 +424,28 @@ export function DualChartPane({
     effectiveNotional >= 1e6 ? `$${(effectiveNotional / 1e6).toFixed(2)}M` : `$${Math.round(effectiveNotional / 1e3)}K`;
 
   return (
-    <section className="flex flex-col border-b border-zinc-800 bg-zinc-950" aria-label="Price and Off-Exchange Chart">
+    <section
+      className="flex flex-col border-b border-slate-800/80 bg-[#0b111b]"
+      aria-label="Price and Off-Exchange Chart"
+    >
       {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-3 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#090e17] px-3 py-1.5">
         <div className="flex items-center gap-2.5">
-          <div className="inline-flex items-center gap-2 rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-xs">
-            <span className="font-bold text-zinc-100">{symbol}</span>
-            <span className="text-zinc-200 tabular-nums">{displayPx != null ? `$${displayPx.toFixed(2)}` : '—'}</span>
+          <div className="inline-flex items-center gap-2 rounded-md border border-slate-800 bg-[#0b111b] px-2.5 py-0.5 font-mono text-xs">
+            <span className="font-bold text-white">{symbol}</span>
+            <span className="text-slate-200 tabular-nums">{fmtPrice(displayPx)}</span>
             {changePct != null && (
-              <span className={cn('text-[11px] tabular-nums', changePct >= 0 ? 'text-emerald-400' : 'text-red-400')}>
+              <span className={cn('text-[11px] font-semibold tabular-nums', changePct >= 0 ? 'text-emerald-400' : 'text-red-400')}>
                 {changePct >= 0 ? '+' : ''}
                 {changePct.toFixed(2)}%
               </span>
             )}
           </div>
-          <span className="font-mono text-[11px] text-zinc-500">
-            {resolution.toUpperCase()} · {modeLabel} · {flaggedCount} FLAGGED
+          <span className="font-mono text-[11px] text-slate-400">
+            {resolution.toUpperCase()} · {modeLabel} ·{' '}
+            <span className={flaggedCount > 0 ? 'text-amber-300 font-semibold' : 'text-slate-500'}>
+              {flaggedCount} FLAGGED
+            </span>
           </span>
         </div>
 
@@ -458,22 +455,24 @@ export function DualChartPane({
               type="button"
               onClick={onToggleExtendedHours}
               className={cn(
-                'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
-                showExtendedHours ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                'rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                showExtendedHours
+                  ? 'border-sky-500/35 bg-sky-500/15 text-sky-200'
+                  : 'border-transparent text-slate-500 hover:text-slate-200'
               )}
             >
               Pre/Post
             </button>
           )}
 
-          <div className="inline-flex rounded border border-zinc-800 bg-zinc-900 p-0.5">
+          <div className="inline-flex rounded-md border border-slate-800 bg-[#070b11] p-0.5">
             <button
               type="button"
               onClick={() => setChartStyle('candles')}
               title="Candlesticks (C)"
               className={cn(
                 'rounded-sm p-1 transition-colors',
-                chartStyle === 'candles' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                chartStyle === 'candles' ? 'bg-slate-800 text-sky-300' : 'text-slate-500 hover:text-slate-200'
               )}
             >
               <CandlestickChart className="h-3.5 w-3.5" />
@@ -484,7 +483,7 @@ export function DualChartPane({
               title="Baseline Line (L)"
               className={cn(
                 'rounded-sm p-1 transition-colors',
-                chartStyle === 'baseline' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+                chartStyle === 'baseline' ? 'bg-slate-800 text-sky-300' : 'text-slate-500 hover:text-slate-200'
               )}
             >
               <LineChart className="h-3.5 w-3.5" />
@@ -498,7 +497,7 @@ export function DualChartPane({
               oexChartRef.current?.timeScale().fitContent();
             }}
             title="Reset zoom (R)"
-            className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-[#0b111b] px-2 py-0.5 text-[11px] text-slate-400 hover:border-slate-700 hover:text-white transition-colors"
           >
             <RotateCcw className="h-3 w-3" />
             <span>Reset</span>
@@ -507,24 +506,24 @@ export function DualChartPane({
       </div>
 
       {/* Inline OHLCV + DP Readout */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-900 px-3 py-1 font-mono text-[11px] text-zinc-400 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 bg-[#080d15] px-3 py-1 font-mono text-[11px] text-slate-400 tabular-nums">
         {activeBar ? (
           <div className="flex flex-wrap items-center gap-3">
-            <span>{fmtTsShort(activeBar.time, resolution)}</span>
+            <span className="text-slate-500">{fmtTsShort(activeBar.time, resolution)}</span>
             <span>
-              O <strong className="font-medium text-zinc-100">${activeBar.open.toFixed(2)}</strong>
+              O <strong className="font-medium text-slate-100">{fmtPrice(activeBar.open)}</strong>
             </span>
             <span>
-              H <strong className="font-medium text-zinc-100">${activeBar.high.toFixed(2)}</strong>
+              H <strong className="font-medium text-slate-100">{fmtPrice(activeBar.high)}</strong>
             </span>
             <span>
-              L <strong className="font-medium text-zinc-100">${activeBar.low.toFixed(2)}</strong>
+              L <strong className="font-medium text-slate-100">{fmtPrice(activeBar.low)}</strong>
             </span>
             <span>
-              C <strong className="font-medium text-zinc-100">${activeBar.close.toFixed(2)}</strong>
+              C <strong className="font-medium text-slate-100">{fmtPrice(activeBar.close)}</strong>
             </span>
             <span>
-              Vol <strong className="font-medium text-zinc-100">{fmtVol(activeBar.volume)}</strong>
+              Vol <strong className="font-medium text-slate-100">{fmtVol(activeBar.volume)}</strong>
             </span>
           </div>
         ) : (
@@ -532,10 +531,10 @@ export function DualChartPane({
         )}
 
         {activeBar && (
-          <div className="flex items-center gap-2 text-zinc-400">
+          <div className="flex items-center gap-2 text-slate-400">
             {activeBar.has_tick_data ? (
               <>
-                <span className={activeBar.flagged ? 'text-amber-400' : 'text-zinc-300'}>
+                <span className={activeBar.flagged ? 'text-amber-300 font-semibold' : 'text-sky-300'}>
                   OEX {activeBar.oex_pct.toFixed(1)}%
                 </span>
                 <span>· DP {fmtVol(activeBar.oex_volume)}</span>
@@ -543,76 +542,81 @@ export function DualChartPane({
                 {activeBar.z_score != null && <span>· Z {activeBar.z_score.toFixed(2)}σ</span>}
               </>
             ) : (
-              <span className="text-zinc-600">Price bar only</span>
+              <span className="text-slate-600">Price bar only</span>
             )}
           </div>
         )}
       </div>
 
-      {/* Main Chart + Right Darkpool Price Profile Dock */}
+      {/* Main Chart + Indigo/Amber Darkpool Depth Dock (Screenshots 3 & 5) */}
       <div className="flex flex-col md:flex-row">
         <div className="min-w-0 flex-1">
-          <div ref={candleWrapRef} className="relative h-[320px] w-full bg-zinc-950">
+          <div ref={candleWrapRef} className="relative h-[320px] w-full bg-[#0b111b]">
             {visibleCandles.length === 0 && (
-              <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
                 No cached bars for this window.
               </div>
             )}
           </div>
 
-          <div className="flex items-center justify-between border-y border-zinc-800/80 bg-zinc-950 px-3 py-1 text-[10px] text-zinc-500">
-            <span className="font-medium uppercase tracking-wider">Off-Exchange % (FINRA D)</span>
+          <div className="flex items-center justify-between border-y border-slate-800/80 bg-[#090e17] px-3 py-1 text-[10px] text-slate-500">
+            <span className="font-medium uppercase tracking-wider text-slate-400">Off-Exchange % (FINRA D)</span>
             <span className="font-mono tabular-nums">
               {meanBaseline != null ? `AVG ${meanBaseline.toFixed(1)}% · ` : ''}
               BLK ≥{effNotTxt} · STALE {Math.round(effectiveStaleMs)}ms · {baselineMode.toUpperCase()}
             </span>
           </div>
 
-          <div ref={oexWrapRef} className="h-[96px] w-full bg-zinc-950" />
+          <div ref={oexWrapRef} className="h-[96px] w-full bg-[#0b111b]" />
         </div>
 
-        {/* Right-Docked Darkpool Volume-by-Price Profile (Monochrome Zinc + Amber POC) */}
-        <aside className="w-full md:w-56 shrink-0 border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-950 p-2.5 flex flex-col">
-          <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5 mb-1.5">
-            <span className="text-[11px] font-semibold text-zinc-200">Darkpool Levels</span>
-            <span className="font-mono text-[10px] text-amber-400">
+        {/* Right-Docked Darkpool Volume-by-Price Profile */}
+        <aside className="flex w-full md:w-60 shrink-0 flex-col border-t md:border-t-0 md:border-l border-slate-800/80 bg-[#090e17] p-3">
+          <div className="mb-1.5 flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+            <span className="text-[11px] font-semibold text-white">Darkpool Levels</span>
+            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
               {pocPrice != null ? `POC $${pocPrice.toFixed(2)}` : 'POC —'}
             </span>
           </div>
-          <div className="text-[10px] text-zinc-500 mb-2">FINRA D · Share Volume</div>
+          <div className="mb-2 flex items-center justify-between text-[10px] text-slate-500">
+            <span>FINRA D · Share Vol</span>
+            <span className="font-mono text-indigo-400">{sortedLevels.length} nodes</span>
+          </div>
 
           {sortedLevels.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-center text-[11px] text-zinc-600">
+            <div className="flex flex-1 items-center justify-center text-center text-[11px] text-slate-600">
               No off-exchange price nodes cached yet.
             </div>
           ) : (
             <div className="flex flex-1 flex-col justify-around gap-1.5">
               {sortedLevels.map((lvl) => {
                 const isPoc = lvl.price === pocPrice;
-                const widthPct = Math.max(10, Math.round((lvl.oex_volume / maxLvlVol) * 100));
+                const widthPct = Math.max(12, Math.round((lvl.oex_volume / maxLvlVol) * 100));
                 return (
                   <div
                     key={lvl.price}
                     title={`$${lvl.price.toFixed(2)} · ${fmtVol(lvl.oex_volume)} sh · ${fmtMoney(lvl.notional)} (${lvl.side})`}
-                    className="grid grid-cols-[44px_1fr] items-center gap-1.5"
+                    className="grid grid-cols-[46px_1fr] items-center gap-2"
                   >
                     <span
                       className={cn(
                         'font-mono text-[10px] text-right tabular-nums',
-                        isPoc ? 'font-semibold text-zinc-100' : 'text-zinc-500'
+                        isPoc ? 'font-bold text-amber-300' : 'text-slate-400'
                       )}
                     >
                       {fmtVol(lvl.oex_volume)}
                     </span>
-                    <div className="relative flex h-4 items-center justify-end bg-zinc-900/50 rounded-sm overflow-hidden">
+                    <div className="relative flex h-4 items-center justify-end overflow-hidden rounded-sm bg-[#070b11]">
                       <div
                         className={cn(
-                          'h-3 rounded-sm transition-all',
-                          isPoc ? 'bg-amber-500/80 border-y border-amber-300/80' : 'bg-zinc-600/75'
+                          'h-3.5 rounded-sm transition-all',
+                          isPoc
+                            ? 'bg-gradient-to-l from-amber-400/90 via-indigo-400/80 to-indigo-600/80 border-y border-amber-300/70'
+                            : 'bg-indigo-500/60'
                         )}
                         style={{ width: `${widthPct}%` }}
                       />
-                      <span className="absolute right-1.5 font-mono text-[10px] text-zinc-100 tabular-nums drop-shadow">
+                      <span className="absolute right-1.5 font-mono text-[10px] font-medium text-slate-100 tabular-nums drop-shadow">
                         ${lvl.price.toFixed(2)}
                       </span>
                     </div>

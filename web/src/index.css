@@ -2,14 +2,40 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --stratum-canvas: #070b11;
+  --stratum-panel: #0b111b;
+  --stratum-elevated: #101827;
+  --stratum-border: rgba(148, 163, 184, 0.14);
+  --stratum-accent: #38bdf8;
+}
+
 @layer base {
   html,
   body {
-    background-color: #09090b;
-    color: #e4e4e7;
+    background-color: var(--stratum-canvas);
+    color: #e2e8f0;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 13px;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    overflow-x: hidden;
+  }
+
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 460px;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(60% 90% at 50% -15%, rgba(56, 189, 248, 0.09), transparent 70%),
+      radial-gradient(35% 60% at 15% 0%, rgba(99, 102, 241, 0.06), transparent 65%);
+  }
+
+  #root {
+    position: relative;
+    z-index: 1;
   }
 
   ::-webkit-scrollbar {
@@ -17,14 +43,14 @@
     height: 6px;
   }
   ::-webkit-scrollbar-track {
-    background: #09090b;
+    background: #070b11;
   }
   ::-webkit-scrollbar-thumb {
-    background: #27272a;
+    background: #1e293b;
     border-radius: 3px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #3f3f46;
+    background: #334155;
   }
 }
 
@@ -32,14 +58,27 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Monochrome Zinc Range Input */
+@layer components {
+  .stratum-card {
+    background: linear-gradient(180deg, rgba(16, 24, 39, 0.72) 0%, rgba(11, 17, 27, 0.92) 100%);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.03);
+  }
+
+  .stratum-panel {
+    background-color: #0b111b;
+    border-color: rgba(148, 163, 184, 0.13);
+  }
+}
+
+/* Sapphire-Slate Range Input */
 input[type='range'].zinc-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 4px;
-  background: #27272a;
-  border-radius: 2px;
+  background: #1e293b;
+  border-radius: 9999px;
   outline: none;
 }
 
@@ -49,11 +88,14 @@ input[type='range'].zinc-range::-webkit-slider-thumb {
   width: 14px;
   height: 14px;
   border-radius: 9999px;
-  background: #f4f4f5;
-  border: 1px solid #09090b;
+  background: #38bdf8;
+  border: 2px solid #070b11;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.4);
   cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease;
 }
 
 input[type='range'].zinc-range::-webkit-slider-thumb:hover {
-  background: #ffffff;
+  background: #7dd3fc;
+  transform: scale(1.08);
 }
